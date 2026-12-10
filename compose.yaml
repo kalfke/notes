@@ -1,0 +1,15 @@
+services:
+  notes:
+    build: .
+    image: notes:latest
+    container_name: notes
+    restart: unless-stopped
+    ports:
+      # Host port 8087 sits after the other services on the Pi (8083-8086).
+      # Override with NOTES_PORT=9000 docker compose up -d
+      - "${NOTES_PORT:-8087}:8080"
+    volumes:
+      - notes-data:/data
+
+volumes:
+  notes-data:

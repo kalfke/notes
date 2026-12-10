@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Notes</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%23fbbc04'/%3E%3Cpath d='M7 6h10v2H7zm0 4h10v2H7zm0 4h7v2H7z' fill='%23fff'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <button id="menu-btn" class="icon-btn" type="button" aria-label="Main menu" title="Main menu" data-icon="menu"></button>
+    <div class="brand">
+      <span class="brand-mark" data-icon="notes"></span>
+      <span id="view-title">Notes</span>
+    </div>
+    <label class="search">
+      <span data-icon="search"></span>
+      <input id="search" type="search" placeholder="Search" autocomplete="off" spellcheck="false">
+      <button id="search-clear" class="icon-btn small" type="button" aria-label="Clear search" title="Clear search" data-icon="close" hidden></button>
+    </label>
+    <span id="conn" class="conn" title="Connecting…" aria-live="polite"></span>
+  </header>
+
+  <div class="shell">
+    <nav id="sidebar" aria-label="Views"></nav>
+    <div id="scrim"></div>
+
+    <main id="main">
+      <div id="composer" class="composer">
+        <button id="new-note" class="composer-input" type="button">Take a note…</button>
+        <button id="new-list" class="icon-btn" type="button" aria-label="New list" title="New list" data-icon="checkbox"></button>
+      </div>
+
+      <div id="trash-bar" class="trash-bar" hidden>
+        <span>Notes in Trash are deleted after 7 days.</span>
+        <button id="empty-trash" class="text-btn" type="button">Empty Trash</button>
+      </div>
+
+      <section id="pinned-sec" hidden>
+        <h2 class="sec-hdr">Pinned</h2>
+        <div id="pinned-grid" class="grid"></div>
+      </section>
+      <section id="others-sec">
+        <h2 id="others-hdr" class="sec-hdr" hidden>Others</h2>
+        <div id="others-grid" class="grid"></div>
+      </section>
+
+      <div id="empty" class="empty" hidden></div>
+    </main>
+  </div>
+
+  <dialog id="editor" aria-label="Edit note">
+    <div class="ed" tabindex="-1" autofocus>
+      <div class="ed-scroll">
+        <div class="ed-head">
+          <input id="ed-title" class="ed-title" placeholder="Title" autocomplete="off">
+          <button id="ed-pin" class="icon-btn" type="button"></button>
+        </div>
+        <textarea id="ed-body" class="ed-body" placeholder="Take a note…" rows="3"></textarea>
+        <div id="ed-list" class="ed-list" hidden></div>
+        <div id="ed-labels" class="chips"></div>
+        <div id="ed-meta" class="ed-meta"></div>
+      </div>
+      <div class="ed-toolbar">
+        <div id="ed-tools" class="ed-tools"></div>
+        <button id="ed-close" class="text-btn" type="button">Close</button>
+      </div>
+      <div id="palette-pop" class="pop palette" hidden></div>
+      <div id="label-pop" class="pop label-pop" hidden>
+        <div class="pop-title">Label note</div>
+        <input id="label-input" placeholder="Enter label name" autocomplete="off" maxlength="50">
+        <div id="label-options" class="label-options"></div>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" popover="manual" role="status"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

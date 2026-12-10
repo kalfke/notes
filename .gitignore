@@ -1,0 +1,9 @@
+# Built binary
+/notes
+
+# Local note data
+notes.json
+.notes-*.tmp
+
+# IDE
+.idea/
