@@ -7,8 +7,8 @@ IMAGE  ?= notes
 PLATFORM ?= linux/arm64
 # Where `make deploy` copies the image, e.g. make deploy PI=ubuntu@192.168.10.20
 PI ?= pi@raspberrypi.local
-# Host port on the Pi. 8083-8086, 2283, 222, 5432 and 9925 are already taken there.
-PORT ?= 8087
+# Host port on the Pi. 8080, 8083-8087, 2283, 5432, 8096 and 9925 are already taken there.
+PORT ?= 8088
 
 .PHONY: build run image pi-image deploy check-port clean
 

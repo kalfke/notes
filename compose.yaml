@@ -5,9 +5,9 @@ services:
     container_name: notes
     restart: unless-stopped
     ports:
-      # Host port 8087 sits after the other services on the Pi (8083-8086).
+      # Host port 8088: 8080 and 8083-8087 are taken by other services on the Pi.
       # Override with NOTES_PORT=9000 docker compose up -d
-      - "${NOTES_PORT:-8087}:8080"
+      - "${NOTES_PORT:-8088}:8080"
     volumes:
       - notes-data:/data
 

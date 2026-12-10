@@ -26,7 +26,7 @@ a non-root user and keeps notes in the `/data` volume.
 On the Pi itself (64-bit Raspberry Pi OS):
 
 ```sh
-docker compose up -d --build        # http://<pi-ip>:8087
+docker compose up -d --build        # http://<pi-ip>:8088
 ```
 
 Or build here and push to the Pi over ssh (the Pi only needs Docker):
@@ -39,7 +39,7 @@ make deploy PI=ubuntu@<pi-ip>        # checks the port, cross-compiles linux/arm
 for a 32-bit OS. Inside a container the startup log shows the container's
 internal IP, so browse to the Pi's own address instead.
 
-The Pi publishes the app on host port **8087** because 8083–8086 are taken
+The Pi publishes the app on host port **8088** because 8080 and 8083–8087 are taken
 by other services. To change it, use `NOTES_PORT=9000 docker compose up -d`
 or `make deploy PORT=9000`. `make deploy` stops if something else on the Pi
 already listens on that port.
