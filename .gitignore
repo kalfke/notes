@@ -3,7 +3,12 @@
 
 # Local note data
 notes.json
+/*-images/
 .notes-*.tmp
+.upload-*.tmp
 
 # IDE
 .idea/
+
+# JavaScript tooling
+node_modules/

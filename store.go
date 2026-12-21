@@ -32,6 +32,7 @@ type Note struct {
 	Body      string     `json:"body"`
 	Checklist bool       `json:"checklist"`
 	Items     []Item     `json:"items"`
+	Images    []Image    `json:"images"`
 	Color     string     `json:"color"`
 	Labels    []string   `json:"labels"`
 	Pinned    bool       `json:"pinned"`
@@ -49,6 +50,7 @@ type NotePatch struct {
 	Body      *string   `json:"body"`
 	Checklist *bool     `json:"checklist"`
 	Items     *[]Item   `json:"items"`
+	Images    *[]Image  `json:"images"`
 	Color     *string   `json:"color"`
 	Labels    *[]string `json:"labels"`
 	Pinned    *bool     `json:"pinned"`
@@ -74,9 +76,10 @@ type ValidationError string
 
 func (e ValidationError) Error() string { return string(e) }
 
-// apply mutates n according to p. On error n may be partly modified, so
-// callers apply patches to a copy.
-func (n *Note) apply(p NotePatch, now time.Time) error {
+// apply mutates n according to p. exists reports whether an image file is
+// present. On error n may be partly modified, so callers apply patches to a
+// copy.
+func (n *Note) apply(p NotePatch, now time.Time, exists func(string) bool) error {
 	if p.Title != nil {
 		if utf8.RuneCountInString(*p.Title) > maxTitleLen {
 			return ValidationError("title is too long")
@@ -98,6 +101,13 @@ func (n *Note) apply(p NotePatch, now time.Time) error {
 			return err
 		}
 		n.Items = items
+	}
+	if p.Images != nil {
+		images, err := cleanImages(*p.Images, exists)
+		if err != nil {
+			return err
+		}
+		n.Images = images
 	}
 	if p.Color != nil {
 		if !slices.Contains(validColors, *p.Color) {
@@ -176,7 +186,7 @@ func cleanLabels(in []string) ([]string, error) {
 
 func newID() string {
 	b := make([]byte, 8)
-	rand.Read(b)
+	rand.Read(b) // never returns an error; it crashes the program instead
 	return hex.EncodeToString(b)
 }
 
@@ -186,13 +196,14 @@ func newID() string {
 // Slices inside stored notes are never modified in place, only replaced, so
 // returned copies can share them safely.
 type Store struct {
-	mu    sync.RWMutex
-	path  string
-	notes map[string]*Note
+	mu     sync.RWMutex
+	path   string
+	images *ImageStore
+	notes  map[string]*Note
 }
 
-func OpenStore(path string) (*Store, error) {
-	s := &Store{path: path, notes: map[string]*Note{}}
+func OpenStore(path string, images *ImageStore) (*Store, error) {
+	s := &Store{path: path, images: images, notes: map[string]*Note{}}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return s, nil
@@ -213,6 +224,9 @@ func OpenStore(path string) (*Store, error) {
 		}
 		if n.Labels == nil {
 			n.Labels = []string{}
+		}
+		if n.Images == nil {
+			n.Images = []Image{}
 		}
 		s.notes[n.ID] = n
 	}
@@ -240,14 +254,34 @@ func (s *Store) sorted() []Note {
 	return list
 }
 
-func (s *Store) Create(p NotePatch) (Note, error) {
-	now := time.Now().UTC()
-	n := &Note{ID: newID(), Created: now, Items: []Item{}, Labels: []string{}}
-	if err := n.apply(p, now); err != nil {
-		return Note{}, err
-	}
+// SweepImages deletes image files that no note uses, trashed notes included.
+// It holds the write lock, so no note can start to use an image while the
+// image is deleted.
+func (s *Store) SweepImages(cutoff time.Time) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// With no notes at all, the data file is most likely new or the wrong
+	// one; deleting every image then would be a disaster.
+	if len(s.notes) == 0 {
+		return 0, nil
+	}
+	refs := map[string]bool{}
+	for _, n := range s.notes {
+		for _, img := range n.Images {
+			refs[img.ID] = true
+		}
+	}
+	return s.images.Sweep(refs, cutoff)
+}
+
+func (s *Store) Create(p NotePatch) (Note, error) {
+	now := time.Now().UTC()
+	n := &Note{ID: newID(), Created: now, Items: []Item{}, Images: []Image{}, Labels: []string{}}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := n.apply(p, now, s.images.Exists); err != nil {
+		return Note{}, err
+	}
 	s.notes[n.ID] = n
 	if err := s.save(); err != nil {
 		delete(s.notes, n.ID)
@@ -264,7 +298,7 @@ func (s *Store) Update(id string, p NotePatch) (Note, error) {
 		return Note{}, ErrNotFound
 	}
 	n := *old
-	if err := n.apply(p, time.Now().UTC()); err != nil {
+	if err := n.apply(p, time.Now().UTC(), s.images.Exists); err != nil {
 		return Note{}, err
 	}
 	s.notes[id] = &n

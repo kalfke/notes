@@ -11,9 +11,19 @@ import (
 	"time"
 )
 
+const (
+	maxRequestBytes = 4 << 20
+	maxClientIDLen  = 64
+)
+
+// pingInterval keeps idle event streams open through proxies. Tests shorten it.
+var pingInterval = 25 * time.Second
+
 type App struct {
-	store *Store
-	hub   *Hub
+	store  *Store
+	images *ImageStore
+	hub    *Hub
+	log    *log.Logger
 }
 
 func (a *App) routes(static fs.FS) http.Handler {
@@ -24,17 +34,21 @@ func (a *App) routes(static fs.FS) http.Handler {
 	mux.HandleFunc("DELETE /api/notes/{id}", a.deleteNote)
 	mux.HandleFunc("DELETE /api/trash", a.emptyTrash)
 	mux.HandleFunc("GET /api/events", a.events)
+	mux.HandleFunc("POST /api/images", a.uploadImage)
+	mux.HandleFunc("GET /api/images/{name}", a.serveImage)
 
 	files := http.FileServerFS(static)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")
 		files.ServeHTTP(w, r)
 	})
-	return mux
+	// There is no login, so stop other web sites from changing notes through
+	// a visitor's browser (CSRF). Same-origin and non-browser requests pass.
+	return http.NewCrossOriginProtection().Handler(mux)
 }
 
 func (a *App) listNotes(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, a.store.List())
+	a.writeJSON(w, http.StatusOK, a.store.List())
 }
 
 func (a *App) createNote(w http.ResponseWriter, r *http.Request) {
@@ -44,11 +58,11 @@ func (a *App) createNote(w http.ResponseWriter, r *http.Request) {
 	}
 	n, err := a.store.Create(p)
 	if err != nil {
-		writeError(w, err)
+		a.writeError(w, err)
 		return
 	}
-	a.hub.Publish(Event{Type: "upsert", Note: &n, Origin: origin(r)})
-	writeJSON(w, http.StatusCreated, n)
+	a.publish(Event{Type: "upsert", Note: &n, Origin: origin(r)})
+	a.writeJSON(w, http.StatusCreated, n)
 }
 
 func (a *App) updateNote(w http.ResponseWriter, r *http.Request) {
@@ -58,42 +72,74 @@ func (a *App) updateNote(w http.ResponseWriter, r *http.Request) {
 	}
 	n, err := a.store.Update(r.PathValue("id"), p)
 	if err != nil {
-		writeError(w, err)
+		a.writeError(w, err)
 		return
 	}
-	a.hub.Publish(Event{Type: "upsert", Note: &n, Origin: origin(r)})
-	writeJSON(w, http.StatusOK, n)
+	a.publish(Event{Type: "upsert", Note: &n, Origin: origin(r)})
+	a.writeJSON(w, http.StatusOK, n)
 }
 
 func (a *App) deleteNote(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := a.store.Delete(id); err != nil {
-		writeError(w, err)
+		a.writeError(w, err)
 		return
 	}
-	a.hub.Publish(Event{Type: "delete", IDs: []string{id}, Origin: origin(r)})
+	a.publish(Event{Type: "delete", IDs: []string{id}, Origin: origin(r)})
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (a *App) emptyTrash(w http.ResponseWriter, r *http.Request) {
 	ids, err := a.store.EmptyTrash()
 	if err != nil {
-		writeError(w, err)
+		a.writeError(w, err)
 		return
 	}
 	if len(ids) > 0 {
-		a.hub.Publish(Event{Type: "delete", IDs: ids, Origin: origin(r)})
+		a.publish(Event{Type: "delete", IDs: ids, Origin: origin(r)})
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// events streams note changes to a browser until it disconnects.
-func (a *App) events(w http.ResponseWriter, r *http.Request) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+// uploadImage stores the raw image in the request body. The browser then
+// adds the returned id to a note with a normal note update.
+func (a *App) uploadImage(w http.ResponseWriter, r *http.Request) {
+	body := http.MaxBytesReader(w, r.Body, maxImageBytes)
+	name, err := a.images.Save(body)
+	if err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			http.Error(w, fmt.Sprintf("image is larger than %d MB", maxImageBytes>>20), http.StatusRequestEntityTooLarge)
+			return
+		}
+		a.writeError(w, err)
 		return
 	}
+	a.writeJSON(w, http.StatusCreated, map[string]string{"id": name})
+}
+
+func (a *App) serveImage(w http.ResponseWriter, r *http.Request) {
+	f, err := a.images.Open(r.PathValue("name"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		a.writeError(w, err)
+		return
+	}
+	h := w.Header()
+	// A name is never reused for different content.
+	h.Set("Cache-Control", "public, max-age=31536000, immutable")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'")
+	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
+}
+
+// events streams note changes to a browser until it disconnects.
+func (a *App) events(w http.ResponseWriter, r *http.Request) {
+	rc := http.NewResponseController(w)
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
@@ -102,10 +148,17 @@ func (a *App) events(w http.ResponseWriter, r *http.Request) {
 	ch := a.hub.Subscribe()
 	defer a.hub.Unsubscribe(ch)
 
-	fmt.Fprint(w, "retry: 2000\n\n")
-	flusher.Flush()
+	send := func(format string, args ...any) bool {
+		if _, err := fmt.Fprintf(w, format, args...); err != nil {
+			return false
+		}
+		return rc.Flush() == nil
+	}
+	if !send("retry: 2000\n\n") {
+		return
+	}
 
-	ping := time.NewTicker(25 * time.Second)
+	ping := time.NewTicker(pingInterval)
 	defer ping.Stop()
 	for {
 		select {
@@ -116,11 +169,13 @@ func (a *App) events(w http.ResponseWriter, r *http.Request) {
 				// Dropped for falling behind; the browser reconnects and resyncs.
 				return
 			}
-			fmt.Fprintf(w, "data: %s\n\n", msg)
-			flusher.Flush()
+			if !send("data: %s\n\n", msg) {
+				return
+			}
 		case <-ping.C:
-			fmt.Fprint(w, ": ping\n\n")
-			flusher.Flush()
+			if !send(": ping\n\n") {
+				return
+			}
 		}
 	}
 }
@@ -129,14 +184,14 @@ func (a *App) events(w http.ResponseWriter, r *http.Request) {
 // the echo of its own edits.
 func origin(r *http.Request) string {
 	id := r.Header.Get("X-Client-ID")
-	if len(id) > 64 {
+	if len(id) > maxClientIDLen {
 		return ""
 	}
 	return id
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
 	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
 		http.Error(w, "invalid request body: "+err.Error(), http.StatusBadRequest)
 		return false
@@ -144,25 +199,39 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
-func writeJSON(w http.ResponseWriter, status int, v any) {
+func (a *App) writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(v); err != nil {
-		log.Printf("write response: %v", err)
+		a.log.Printf("write response: %v", err)
 	}
 }
 
-func writeError(w http.ResponseWriter, err error) {
-	var ve ValidationError
+func (a *App) writeError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		http.Error(w, err.Error(), http.StatusNotFound)
-	case errors.As(err, &ve):
+	case isValidationError(err):
 		http.Error(w, err.Error(), http.StatusBadRequest)
 	default:
-		log.Printf("error: %v", err)
+		a.log.Printf("error: %v", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 	}
+}
+
+func isValidationError(err error) bool {
+	_, ok := errors.AsType[ValidationError](err)
+	return ok
+}
+
+// publish sends an event to every connected browser.
+func (a *App) publish(ev Event) {
+	msg, err := json.Marshal(ev)
+	if err != nil {
+		a.log.Printf("marshal event: %v", err)
+		return
+	}
+	a.hub.Broadcast(msg)
 }
 
 // Event is a change pushed to connected browsers.
@@ -173,16 +242,18 @@ type Event struct {
 	Origin string   `json:"origin,omitempty"`
 }
 
-// Hub fans events out to every connected event stream.
+// Hub fans messages out to every connected event stream.
 type Hub struct {
 	mu   sync.Mutex
 	subs map[chan []byte]struct{}
 }
 
+const hubBuffer = 64
+
 func NewHub() *Hub { return &Hub{subs: map[chan []byte]struct{}{}} }
 
 func (h *Hub) Subscribe() chan []byte {
-	ch := make(chan []byte, 64)
+	ch := make(chan []byte, hubBuffer)
 	h.mu.Lock()
 	h.subs[ch] = struct{}{}
 	h.mu.Unlock()
@@ -198,12 +269,7 @@ func (h *Hub) Unsubscribe(ch chan []byte) {
 	}
 }
 
-func (h *Hub) Publish(ev Event) {
-	msg, err := json.Marshal(ev)
-	if err != nil {
-		log.Printf("marshal event: %v", err)
-		return
-	}
+func (h *Hub) Broadcast(msg []byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for ch := range h.subs {

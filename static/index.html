@@ -31,6 +31,7 @@
       <div id="composer" class="composer">
         <button id="new-note" class="composer-input" type="button">Take a note…</button>
         <button id="new-list" class="icon-btn" type="button" aria-label="New list" title="New list" data-icon="checkbox"></button>
+        <button id="new-image" class="icon-btn" type="button" aria-label="New note with image" title="New note with image" data-icon="image"></button>
       </div>
 
       <div id="trash-bar" class="trash-bar" hidden>
@@ -54,6 +55,7 @@
   <dialog id="editor" aria-label="Edit note">
     <div class="ed" tabindex="-1" autofocus>
       <div class="ed-scroll">
+        <div id="ed-images" class="imgs ed-imgs" hidden></div>
         <div class="ed-head">
           <input id="ed-title" class="ed-title" placeholder="Title" autocomplete="off">
           <button id="ed-pin" class="icon-btn" type="button"></button>
@@ -68,6 +70,9 @@
         <button id="ed-close" class="text-btn" type="button">Close</button>
       </div>
       <div id="palette-pop" class="pop palette" hidden></div>
+      <!-- Inside the dialog: while it is open, the rest of the page is inert
+           and a file input there would not open the picker. -->
+      <input id="file-input" type="file" accept="image/*" multiple hidden>
       <div id="label-pop" class="pop label-pop" hidden>
         <div class="pop-title">Label note</div>
         <input id="label-input" placeholder="Enter label name" autocomplete="off" maxlength="50">
@@ -78,6 +83,6 @@
 
   <div id="toast" class="toast" popover="manual" role="status"></div>
 
-  <script src="app.js"></script>
+  <script type="module" src="main.js"></script>
 </body>
 </html>

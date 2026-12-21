@@ -16,6 +16,9 @@ go build -o notes .
 ./notes -addr :9000 -data /var/lib/notes/notes.json
 ```
 
+Images go in a directory next to the data file, named after it:
+`notes-images` for `notes.json`. Use `-images DIR` to put them somewhere else.
+
 On startup it prints the LAN addresses other devices can open.
 
 ## Docker / Raspberry Pi
@@ -44,11 +47,14 @@ by other services. To change it, use `NOTES_PORT=9000 docker compose up -d`
 or `make deploy PORT=9000`. `make deploy` stops if something else on the Pi
 already listens on that port.
 
-Back up with `docker cp notes:/data/notes.json .`.
+Back up with `docker cp notes:/data .` (notes and images).
 
 ## Features
 
 - Text notes and checklists (tick items straight from the card)
+- Images: paste from the clipboard, drag and drop, or pick a file. On a phone
+  the picker also offers the camera and the photo library. Photos larger than
+  2560 px are scaled down in the browser before upload.
 - Pin, archive, trash (emptied automatically after 7 days), with undo
 - Colors, labels (sidebar filter), and search
 - Live sync across devices over Server-Sent Events. Edits send only the changed
@@ -60,8 +66,24 @@ Back up with `docker cp notes:/data/notes.json .`.
 ## Storage
 
 All notes live in one JSON file. Each save writes a temp file and renames it
-over the old one, so a crash can't leave a half-written file behind. To back
-up, copy `notes.json`.
+over the old one, so a crash can't leave a half-written file behind.
+
+Images are separate files in the `notes-images` directory; the JSON file holds only
+their names. An image that no note uses any more (removed from its note, or
+its note deleted from the trash) is deleted within about 2 hours.
+
+To back up, copy `notes.json` and the `notes-images` directory.
+
+## Development
+
+The app itself has no dependencies outside the Go standard library. The
+frontend tests and the linter need Node.js 22 or newer.
+
+```sh
+make test       # Go tests with the race detector, and the frontend tests
+make cover      # the same, with coverage
+make lint       # gofmt, go vet and ESLint
+```
 
 ## Running as a service (systemd)
 

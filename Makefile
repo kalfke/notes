@@ -10,7 +10,7 @@ PI ?= pi@raspberrypi.local
 # Host port on the Pi. 8080, 8083-8087, 2283, 5432, 8096 and 9925 are already taken there.
 PORT ?= 8088
 
-.PHONY: build run image pi-image deploy check-port clean
+.PHONY: build run test cover lint image pi-image deploy check-port clean
 
 # Local binary for development.
 build:
@@ -18,6 +18,24 @@ build:
 
 run: build
 	./notes
+
+test: node_modules
+	go test -race ./...
+	npm test
+
+cover: node_modules
+	go test -race -cover ./...
+	npm run coverage
+
+lint: node_modules
+	@test -z "$$(gofmt -l *.go)" || { gofmt -l *.go; exit 1; }
+	go vet ./...
+	npm run lint
+
+# Development tools for the frontend; the app does not need them.
+node_modules: package-lock.json
+	npm ci
+	@touch node_modules
 
 # Image for the machine you're on.
 image:
