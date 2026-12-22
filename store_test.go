@@ -388,3 +388,15 @@ func TestSweepImages(t *testing.T) {
 		t.Error("wrong file removed")
 	}
 }
+
+func TestRevGrows(t *testing.T) {
+	s := newStore(t)
+	n, err := s.Create(NotePatch{Title: ptr("a")})
+	if err != nil || n.Rev != 1 {
+		t.Fatalf("Create: rev %d, err %v; want rev 1", n.Rev, err)
+	}
+	n, err = s.Update(n.ID, NotePatch{Title: ptr("b")})
+	if err != nil || n.Rev != 2 {
+		t.Fatalf("Update: rev %d, err %v; want rev 2", n.Rev, err)
+	}
+}

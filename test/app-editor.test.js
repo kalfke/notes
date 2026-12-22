@@ -369,3 +369,69 @@ test('unsaved changes are flushed when the page is hidden or closed', async () =
   window.dispatchEvent(ok);
   assert.equal(ok.defaultPrevented, false);
 });
+
+test('a failed trash or archive does not claim success', async () => {
+  for (const title of ['Delete note', 'Archive']) {
+    const { server, stubs } = await startApp({ notes: [{ id: 'a', body: 'x' }], options: { retryDelay: 10_000 } });
+    const shown = toastText();
+    card('a').querySelector('.card-body').click();
+    server.failNext('PATCH', '/api/notes/a');
+    stubs.confirm = true; // close anyway
+    tool(title).click();
+    await settle();
+    assert.equal(editorOpen(), false);
+    assert.equal(toastText(), shown, title);
+    await stopApp();
+  }
+  await startApp(); // afterEach stops it
+});
+
+test('declining to close after a failed trash shows the note as trashed', async () => {
+  const { server, stubs } = await startApp({ notes: [{ id: 'a', body: 'x' }], options: { retryDelay: 10_000 } });
+  card('a').querySelector('.card-body').click();
+  server.failNext('PATCH', '/api/notes/a');
+  stubs.confirm = false;
+  tool('Delete note').click();
+  await settle();
+  assert.ok(editorOpen());
+  assert.ok(tool('Restore'));
+  assert.equal($('ed-body').readOnly, true);
+});
+
+test('a cleared note that is trashed goes to the trash, and undo works', async () => {
+  const { server } = await startApp({ notes: [{ id: 'a', body: 'x', pinned: true }] });
+  card('a').querySelector('.card-body').click();
+  type($('ed-body'), '');
+  tool('Delete note').click();
+  await settle();
+  assert.equal(server.notes.get('a')?.trashed, true);
+  clickToast();
+  await settle();
+  assert.equal(server.notes.get('a').trashed, false);
+  assert.equal(server.notes.get('a').pinned, true);
+});
+
+test('popups stay open after a choice, and close on a click elsewhere', async () => {
+  await startApp({ notes: [{ id: 'a', body: 'x' }] });
+  card('a').querySelector('.card-body').click();
+  tool('Background options').click();
+  $('palette-pop').querySelector('[data-color="green"]').click();
+  assert.equal($('palette-pop').hidden, false);
+  tool('Labels').click();
+  type($('label-input'), 'Work');
+  $('label-options').querySelector('.create').click();
+  assert.equal($('label-pop').hidden, false);
+  $('ed-title').click();
+  assert.equal($('label-pop').hidden, true);
+});
+
+test('the label search starts empty for each note', async () => {
+  const { app } = await startApp({ notes: [{ id: 'a', body: 'x' }, { id: 'b', body: 'y' }] });
+  card('a').querySelector('.card-body').click();
+  tool('Labels').click();
+  type($('label-input'), 'wo');
+  await app.closeEditor();
+  card('b').querySelector('.card-body').click();
+  tool('Labels').click();
+  assert.equal($('label-input').value, '');
+});

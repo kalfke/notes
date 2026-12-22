@@ -1,7 +1,7 @@
 import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fullNote, settle } from './setup.js';
-import { $, card, cards, editorOpen, same, startApp, stopApp, toastText, type } from './app-helpers.js';
+import { $, btn, card, cards, editorOpen, same, startApp, stopApp, toastText, tool, type } from './app-helpers.js';
 
 afterEach(stopApp);
 
@@ -87,4 +87,163 @@ test('a note deleted while offline closes on reconnect', async () => {
   await settle();
   assert.equal(editorOpen(), false);
   assert.equal(toastText(), 'This note was deleted on another device');
+});
+
+test('the open note is brought up to date on reconnect', async () => {
+  const { es, server } = await startApp({ notes: [{ id: 'a', title: 'A', body: 'old' }] });
+  open('a');
+  es.fail();
+  server.notes.get('a').body = 'new';
+  es.open();
+  await settle();
+  assert.equal($('ed-body').value, 'new');
+});
+
+test('a remote change to another field is merged into unsaved typing', async () => {
+  const { app, es, server } = await startApp({ notes: [{ id: 'a', body: 'x' }], options: { saveDelay: 10_000 } });
+  card('a').querySelector('.card-body').click();
+  type($('ed-body'), '');
+  server.notes.get('a').title = 'theirs';
+  upsert(es, server.notes.get('a'));
+  assert.equal($('ed-title').value, 'theirs');
+  assert.equal($('ed-body').value, '');
+  await app.closeEditor();
+  assert.equal(server.notes.get('a').title, 'theirs', 'the note is not blank, so it is kept');
+});
+
+test('a change that arrives only with the save response is merged too', async () => {
+  const { app, server } = await startApp({ notes: [{ id: 'a', body: 'x' }], options: { saveDelay: 10_000 } });
+  card('a').querySelector('.card-body').click();
+  type($('ed-body'), '');
+  server.notes.get('a').title = 'theirs';
+  await app.closeEditor();
+  assert.equal(server.notes.get('a')?.title, 'theirs');
+});
+
+test('a remote change keeps the cursor in a list and open popups', async () => {
+  const items = [{ id: 'x', text: 'milk', done: false }];
+  const { es } = await startApp({ notes: [{ id: 'a', title: 'A', checklist: true, items }] });
+  open('a');
+  const input = (sel) => $('ed-list').querySelector(`${sel} .item-text`);
+  input('[data-id="x"]').focus();
+  input('[data-id="x"]').setSelectionRange(2, 2);
+  upsert(es, { id: 'a', title: 'A2', checklist: true, items });
+  same(document.activeElement, input('[data-id="x"]'));
+  assert.equal(document.activeElement.selectionStart, 2);
+  // When the item is gone, the cursor goes to the row for a new item.
+  upsert(es, { id: 'a', title: 'A2', checklist: true, items: [] });
+  same(document.activeElement, input('.add'));
+
+  tool('Labels').click();
+  upsert(es, { id: 'a', title: 'A3', checklist: true });
+  assert.equal($('label-pop').hidden, false);
+  tool('Background options').click();
+  upsert(es, { id: 'a', title: 'A3', checklist: true, color: 'red' });
+  assert.ok(btn($('palette-pop'), 'Coral').classList.contains('selected'));
+  upsert(es, { id: 'a', title: 'A3', checklist: true, trashed: true });
+  assert.equal($('palette-pop').hidden, true);
+});
+
+test('an older version never replaces a newer one', async () => {
+  const { es } = await startApp({ notes: [{ id: 'a', title: 'A', rev: 1 }] });
+  upsert(es, { id: 'a', title: 'third', rev: 3 });
+  upsert(es, { id: 'a', title: 'second', rev: 2 });
+  assert.equal(card('a').querySelector('.card-title').textContent, 'third');
+});
+
+test('a late change does not bring back a deleted note', async () => {
+  const { es, server } = await startApp({ notes: [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }] });
+  es.emit({ type: 'delete', origin: 'other', ids: ['a'] });
+  upsert(es, { id: 'a', title: 'late', rev: 9 });
+  same(card('a'), null);
+
+  // The same when the deletion is noticed by a reload.
+  server.notes.delete('b');
+  es.open();
+  await settle();
+  upsert(es, { id: 'b', title: 'late', rev: 9 });
+  same(card('b'), null);
+
+  // The server's list decides, e.g. after a backup was restored.
+  server.notes.set('b', fullNote({ id: 'b', title: 'restored' }));
+  es.open();
+  await settle();
+  assert.equal(card('b').querySelector('.card-title').textContent, 'restored');
+});
+
+test('a change during a reload is not lost', async () => {
+  const { es, server } = await startApp({ notes: [{ id: 'a', title: 'A' }] });
+  const real = globalThis.fetch;
+  let release;
+  globalThis.fetch = async (...args) => {
+    const res = await real(...args); // the list as it was before the change
+    await new Promise((r) => { release = r; });
+    return res;
+  };
+  es.open();
+  await settle();
+  globalThis.fetch = real;
+  const b = fullNote({ id: 'b', title: 'B' });
+  server.notes.set('b', b);
+  upsert(es, b);
+  release();
+  await settle();
+  assert.ok(card('b'));
+});
+
+test('a slow reload does not replace a later one', async () => {
+  const { es, server } = await startApp({ notes: [{ id: 'a', title: 'old' }] });
+  const real = globalThis.fetch;
+  let release;
+  globalThis.fetch = async (...args) => {
+    const res = await real(...args);
+    await new Promise((r) => { release = r; });
+    return res;
+  };
+  es.open();
+  await settle();
+  globalThis.fetch = real;
+  server.notes.get('a').title = 'new';
+  es.open();
+  await settle();
+  release();
+  await settle();
+  assert.equal(card('a').querySelector('.card-title').textContent, 'new');
+});
+
+test('a card change that ends after the note was deleted does not bring it back', async () => {
+  const { es, server } = await startApp({ notes: [{ id: 'a', title: 'A' }] });
+  const release = server.hold();
+  btn(card('a'), 'Pin note').click();
+  es.emit({ type: 'delete', origin: 'other', ids: ['a'] });
+  release();
+  await settle();
+  assert.equal(cards().length, 0);
+});
+
+test('items ticked faster than the server answers all stay ticked', async () => {
+  const items = ['1', '2', '3'].map((id) => ({ id, text: `t${id}`, done: false }));
+  const { server } = await startApp({ notes: [{ id: 'a', checklist: true, items }] });
+  const real = globalThis.fetch;
+  const waiting = [];
+  globalThis.fetch = async (...args) => {
+    const res = await real(...args);
+    await new Promise((r) => { waiting.push(r); });
+    return res;
+  };
+  const tick = (text) => [...card('a').querySelectorAll('.card-list li')]
+    .find((li) => li.textContent === text).querySelector('.check').click();
+  tick('t1');
+  await settle();
+  tick('t2');
+  await settle();
+  waiting.shift()(); // the first answer does not know about the second tick
+  await settle();
+  tick('t3');
+  for (let i = 0; i < 3; i++) {
+    await settle();
+    waiting.shift()?.();
+  }
+  await settle();
+  assert.deepEqual(server.notes.get('a').items.map((i) => i.done), [true, true, true]);
 });

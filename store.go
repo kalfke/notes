@@ -41,6 +41,9 @@ type Note struct {
 	TrashedAt *time.Time `json:"trashedAt,omitempty"`
 	Created   time.Time  `json:"created"`
 	Updated   time.Time  `json:"updated"`
+	// Rev grows by one with every change, so a browser can tell which of two
+	// versions is newer. Timestamps cannot do that: the clock may be set back.
+	Rev int64 `json:"rev"`
 }
 
 // NotePatch carries the fields a client wants to change. Nil fields are left
@@ -146,6 +149,7 @@ func (n *Note) apply(p NotePatch, now time.Time, exists func(string) bool) error
 		}
 	}
 	n.Updated = now
+	n.Rev++
 	return nil
 }
 

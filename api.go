@@ -224,7 +224,9 @@ func isValidationError(err error) bool {
 	return ok
 }
 
-// publish sends an event to every connected browser.
+// publish sends an event to every connected browser. Changes made at the same
+// moment may be published in either order: browsers use Note.Rev to keep the
+// newest version, and ignore events for notes that are already deleted.
 func (a *App) publish(ev Event) {
 	msg, err := json.Marshal(ev)
 	if err != nil {

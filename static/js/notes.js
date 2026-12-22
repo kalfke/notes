@@ -36,11 +36,15 @@ export function newNote(fields = {}) {
 export const isBlank = (n) =>
   !n.images.length && !n.title.trim() && !n.body.trim() && n.items.every((i) => !i.text.trim());
 
-// noteText is the note as plain text, for copying and searching.
+// noteText is the note as plain text, for copying.
 export function noteText(n) {
   const content = n.checklist ? n.items.map((i) => (i.done ? '[x] ' : '[ ] ') + i.text).join('\n') : n.body;
   return [n.title, content].filter((s) => s.trim()).join('\n\n');
 }
+
+// searchText is what a search looks at: the user's own words, without the
+// checkbox marks that noteText adds.
+const searchText = (n) => [n.title, n.checklist ? itemsToText(n.items) : n.body].join('\n').toLowerCase();
 
 export function fmtTime(iso, now = new Date()) {
   const d = new Date(iso);
@@ -74,7 +78,7 @@ export function filterNotes(notes, { view, label, query = '' }) {
         default: if (n.trashed || n.archived) return false;
       }
       if (!q) return true;
-      return noteText(n).toLowerCase().includes(q) || n.labels.some((l) => l.toLowerCase().includes(q));
+      return searchText(n).includes(q) || n.labels.some((l) => l.toLowerCase().includes(q));
     })
     .sort((a, b) => Date.parse(b.created) - Date.parse(a.created) || a.id.localeCompare(b.id));
 }
@@ -89,10 +93,11 @@ export function applyPatch(n, patch) {
 }
 
 // textToItems turns lines of text into checklist items. Lines like "[x] a"
-// or "- [ ] b" keep their state.
+// or "- [ ] b" keep their state. A "-" or "*" is a list marker only before a
+// space or a checkbox, so "-5" and "*bold*" stay as they are.
 export function textToItems(body, makeId = rid) {
   return body.split('\n').filter((s) => s.trim()).map((s) => {
-    const m = s.match(/^\s*(?:[-*•]\s*)?(?:\[([ xX]?)\]\s*)?(.*)$/);
+    const m = s.match(/^\s*(?:•\s*|[-*](?:\s+|(?=\[[ xX]?\])))?(?:\[([ xX]?)\]\s*)?(.*)$/);
     return { id: makeId(), text: m[2], done: m[1] === 'x' || m[1] === 'X' };
   });
 }
@@ -101,7 +106,8 @@ export const itemsToText = (items) => items.map((i) => i.text).join('\n');
 
 // routeFromHash reads the view from the address, e.g. "#label/Work".
 export function routeFromHash(hash) {
-  const h = decodeURIComponent(hash.replace(/^#/, ''));
+  let h = hash.replace(/^#/, '');
+  try { h = decodeURIComponent(h); } catch { /* typed by hand, e.g. "#label/100%" */ }
   if (h === 'archive' || h === 'trash') return { view: h, label: null };
   if (h.startsWith('label/')) return { view: 'label', label: h.slice(6) };
   return { view: 'notes', label: null };

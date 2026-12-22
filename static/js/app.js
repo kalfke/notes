@@ -43,12 +43,68 @@ export function createApp(options = {}) {
 
   // ---------- server ----------
 
+  // state.notes is what the page shows: the server's version of each note,
+  // with the card changes that are still being sent applied on top.
+  const confirmed = new Map(); // id -> newest version from the server
+  const queued = new Map();    // id -> patches not yet confirmed, oldest first
+  const deleted = new Set();   // ids of deleted notes; the server never reuses an id
+  let changes = 0;             // counts changes to confirmed
+
+  function refresh(id) {
+    const n = confirmed.get(id);
+    if (!n) state.notes.delete(id);
+    else state.notes.set(id, (queued.get(id) ?? []).reduce(applyPatch, clone(n)));
+  }
+
+  // accept stores a version from the server, unless a newer one or the
+  // deletion came first. Responses and events can arrive in any order.
+  function accept(n) {
+    if (deleted.has(n.id) || n.rev < confirmed.get(n.id)?.rev) return;
+    changes++;
+    confirmed.set(n.id, n);
+    refresh(n.id);
+  }
+
+  function forget(id) {
+    changes++;
+    deleted.add(id);
+    confirmed.delete(id);
+    refresh(id);
+  }
+
+  // Changes are sent strictly one after another, so later ones always land
+  // after earlier ones.
+  let saveChain = Promise.resolve();
+  function enqueue(job) {
+    saveChain = saveChain.then(job);
+    return saveChain;
+  }
+
+  let loadStarted = 0;
+  let loadShown = 0;
+
   async function load() {
+    const seq = ++loadStarted;
     try {
-      const list = await api.request('GET', '/api/notes');
-      state.notes = new Map(list.map((n) => [n.id, n]));
+      let list;
+      let before;
+      do { // a list requested before a change may lack it, so ask again
+        before = changes;
+        list = await api.request('GET', '/api/notes');
+      } while (before !== changes);
+      if (seq < loadShown) return; // a later request was faster
+      loadShown = seq;
+      for (const id of confirmed.keys()) deleted.add(id);
+      confirmed.clear();
+      state.notes.clear();
+      for (const n of list) {
+        deleted.delete(n.id);
+        confirmed.set(n.id, n);
+        refresh(n.id);
+      }
       state.loaded = true;
       if (cur?.id && !state.notes.has(cur.id)) remoteDeleted();
+      syncEditor();
       render();
     } catch (e) {
       toast(`Could not load notes: ${e.message}`);
@@ -66,10 +122,10 @@ export function createApp(options = {}) {
       const ev = JSON.parse(e.data);
       if (ev.origin === clientId) return;
       if (ev.type === 'upsert') {
-        state.notes.set(ev.note.id, ev.note);
-        if (cur?.id === ev.note.id) remoteUpdated(ev.note);
+        accept(ev.note);
+        if (cur?.id === ev.note.id) syncEditor();
       } else if (ev.type === 'delete') {
-        for (const id of ev.ids) state.notes.delete(id);
+        ev.ids.forEach(forget);
         if (cur?.id && ev.ids.includes(cur.id)) remoteDeleted();
       }
       render();
@@ -83,24 +139,32 @@ export function createApp(options = {}) {
 
   // Apply a change to a note from outside the editor (card buttons, undo).
   async function patchNote(id, patch) {
-    const n = state.notes.get(id);
-    if (!n) return;
-    const prev = clone(n);
-    applyPatch(n, patch);
+    if (!state.notes.has(id)) return;
+    queued.set(id, [...(queued.get(id) ?? []), patch]);
+    refresh(id);
     render();
-    try {
-      state.notes.set(id, await api.request('PATCH', `/api/notes/${id}`, patch));
-    } catch (e) {
-      state.notes.set(id, prev);
-      toast(`Could not update note: ${e.message}`);
-    }
-    render();
+    await enqueue(async () => {
+      try {
+        accept(await api.request('PATCH', `/api/notes/${id}`, patch));
+      } catch (e) {
+        toast(`Could not update note: ${e.message}`);
+      }
+      const rest = queued.get(id).filter((p) => p !== patch);
+      if (rest.length) queued.set(id, rest);
+      else queued.delete(id);
+      refresh(id);
+      syncEditor();
+      render();
+    });
   }
+
+  // undoPatch reverses archiving or trashing, which also unpinned the note.
+  const undoPatch = (patch, wasPinned) => (wasPinned ? { ...patch, pinned: true } : patch);
 
   async function deleteForever(id) {
     try {
       await api.request('DELETE', `/api/notes/${id}`);
-      state.notes.delete(id);
+      forget(id);
       render();
     } catch (e) {
       toast(`Could not delete note: ${e.message}`);
@@ -111,7 +175,7 @@ export function createApp(options = {}) {
     if (!confirm('Empty Trash? All notes in Trash will be permanently deleted.')) return;
     try {
       await api.request('DELETE', '/api/trash');
-      for (const [id, n] of state.notes) if (n.trashed) state.notes.delete(id);
+      for (const [id, n] of state.notes) if (n.trashed) forget(id);
       render();
     } catch (e) {
       toast(`Could not empty Trash: ${e.message}`);
@@ -267,11 +331,12 @@ export function createApp(options = {}) {
       iconBtn(n.archived ? 'unarchive' : 'archive', n.archived ? 'Unarchive' : 'Archive', () => {
         const archived = !n.archived;
         patchNote(n.id, { archived });
-        toast(archived ? 'Note archived' : 'Note unarchived', 'Undo', () => patchNote(n.id, { archived: !archived }));
+        toast(archived ? 'Note archived' : 'Note unarchived', 'Undo',
+          () => patchNote(n.id, undoPatch({ archived: !archived }, n.pinned)));
       }),
       iconBtn('trash', 'Delete', () => {
         patchNote(n.id, { trashed: true });
-        toast('Note moved to Trash', 'Undo', () => patchNote(n.id, { trashed: false }));
+        toast('Note moved to Trash', 'Undo', () => patchNote(n.id, undoPatch({ trashed: false }, n.pinned)));
       }),
       iconBtn('copy', 'Copy text', () => copyText(noteText(n))),
     ];
@@ -279,11 +344,11 @@ export function createApp(options = {}) {
 
   // ---------- editor ----------
 
-  let cur = null;            // working copy of the note being edited
-  const pending = new Set(); // fields changed since the last save
-  const uploads = new Set(); // image uploads in progress for the open note
+  let cur = null;             // working copy of the note being edited
+  const pending = new Set();  // fields changed since the last save
+  const inflight = new Set(); // fields in the save that is running now
+  const uploads = new Set();  // image uploads in progress for the open note
   let saveTimer = null;
-  let saveChain = Promise.resolve();
   let saving = 0;
   let status = '';
 
@@ -292,6 +357,8 @@ export function createApp(options = {}) {
     pending.clear();
     uploads.clear();
     status = '';
+    els.labelInput.value = '';
+    closePops();
     fillEditor();
     els.dialog.showModal();
     autoGrow();
@@ -317,7 +384,6 @@ export function createApp(options = {}) {
     renderEdLabels();
     renderEdTools();
     updateMeta();
-    closePops();
     autoGrow();
   }
 
@@ -365,12 +431,10 @@ export function createApp(options = {}) {
     saveTimer = setTimeout(flush, opt.saveDelay);
   }
 
-  // Saves run strictly one after another so a note is created exactly once
-  // and later edits always land after earlier ones.
+  // Saves go through the queue, so a note is created exactly once.
   function flush() {
     clearTimeout(saveTimer);
-    saveChain = saveChain.then(doSave);
-    return saveChain;
+    return enqueue(doSave);
   }
 
   async function doSave() {
@@ -382,28 +446,35 @@ export function createApp(options = {}) {
     const body = {};
     for (const f of ed.id ? fields : FIELDS) body[f] = ed[f];
     saving++;
+    fields.forEach((f) => inflight.add(f));
     setStatus('Saving…');
+    let n;
     try {
-      const n = ed.id ? await api.request('PATCH', `/api/notes/${ed.id}`, body) : await api.request('POST', '/api/notes', body);
-      ed.id = n.id;
-      ed.created = n.created;
-      ed.updated = n.updated;
-      state.notes.set(n.id, n);
-      if (cur === ed) setStatus('');
-      render();
+      n = ed.id ? await api.request('PATCH', `/api/notes/${ed.id}`, body) : await api.request('POST', '/api/notes', body);
     } catch (e) {
-      fields.forEach((f) => pending.add(f));
       if (cur === ed) {
+        fields.forEach((f) => pending.add(f));
         setStatus(`Not saved: ${e.message}`);
         clearTimeout(saveTimer);
         saveTimer = setTimeout(flush, opt.retryDelay);
       }
+      return;
     } finally {
       saving--;
+      inflight.clear();
     }
+    accept(n);
+    ed.id = n.id;
+    ed.created = n.created;
+    if (cur === ed) setStatus('');
+    syncEditor(); // changes from other devices to fields that were being saved
+    render();
   }
 
-  async function closeEditor() {
+  // closeEditor saves and closes the open note. It returns the note's id, or
+  // null if the note is still open or its last changes were not saved.
+  // Blank notes are deleted, unless keepBlank is set or they are in the trash.
+  async function closeEditor({ keepBlank = false } = {}) {
     if (!cur) return null;
     const ed = cur;
     // Wait for pictures still uploading so they are saved with the note.
@@ -412,25 +483,41 @@ export function createApp(options = {}) {
     await flush();
     if (cur !== ed) return null;
     const discardable = !ed.id && isBlank(ed); // an empty draft is never saved
-    if (pending.size && !discardable && !confirm('Your latest changes could not be saved. Close anyway?')) return null;
+    const unsaved = pending.size > 0 && !discardable;
+    if (unsaved && !confirm('Your latest changes could not be saved. Close anyway?')) return null;
     pending.clear();
     clearTimeout(saveTimer);
     cur = null;
     els.dialog.close();
-    // Blank notes are not kept.
-    if (ed.id && isBlank(ed)) await deleteForever(ed.id);
+    if (ed.id && !unsaved && !keepBlank && !ed.trashed && isBlank(ed)) await deleteForever(ed.id);
     render();
-    return ed.id;
+    return unsaved ? null : ed.id;
   }
 
-  // Another device changed the note that is open here.
-  function remoteUpdated(n) {
-    if (pending.size || saving || uploads.size) return; // our own save is about to overwrite these fields anyway
+  // Bring the open note up to date with changes from other devices. Fields
+  // with local changes that are not saved yet stay as they are.
+  function syncEditor() {
+    const n = cur?.id && state.notes.get(cur.id);
+    if (!n) return;
+    cur.updated = n.updated;
+    const changed = FIELDS.filter((f) =>
+      !pending.has(f) && !inflight.has(f) && JSON.stringify(cur[f]) !== JSON.stringify(n[f]));
+    if (!changed.length) { updateMeta(); return; }
+
     const active = document.activeElement;
-    const sel = (active === els.title || active === els.body) ? [active.selectionStart, active.selectionEnd] : null;
-    cur = clone(n);
+    const inText = active === els.title || active === els.body;
+    const inList = els.list.contains(active) && active.matches('.item-text');
+    const sel = inText || inList ? [active.selectionStart, active.selectionEnd] : null;
+    const itemId = inList ? active.closest('.item').dataset.id : null;
+    for (const f of changed) cur[f] = clone(n[f]);
     fillEditor();
-    if (sel) active.setSelectionRange(...sel);
+    if (inText) active.setSelectionRange(...sel);
+    else if (itemId && cur.checklist && cur.items.some((i) => i.id === itemId)) focusItem(itemId, sel[0]);
+    else if (inList) els.list.querySelector('.add .item-text')?.focus();
+
+    if (cur.trashed) closePops();
+    if (!els.palette.hidden) renderPalette();
+    if (!els.labelPop.hidden) renderLabelPop();
   }
 
   function dropEditor() {
@@ -455,25 +542,36 @@ export function createApp(options = {}) {
 
   async function edArchive() {
     const archived = !cur.archived;
+    const { pinned } = cur;
     cur.archived = archived;
     if (archived) cur.pinned = false;
     touch('archived');
-    const id = await closeEditor();
-    if (id) toast(archived ? 'Note archived' : 'Note unarchived', 'Undo', () => patchNote(id, { archived: !archived }));
+    const id = await closeWith();
+    if (id) toast(archived ? 'Note archived' : 'Note unarchived', 'Undo',
+      () => patchNote(id, undoPatch({ archived: !archived }, pinned)));
+  }
+
+  // closeWith closes the editor after a toolbar action. If the note stays
+  // open, because the save failed, the editor shows its new state.
+  async function closeWith() {
+    const id = await closeEditor({ keepBlank: true });
+    if (cur) fillEditor();
+    return id;
   }
 
   async function edTrash() {
+    const { pinned } = cur;
     cur.trashed = true;
     cur.pinned = false;
     touch('trashed');
-    const id = await closeEditor();
-    if (id) toast('Note moved to Trash', 'Undo', () => patchNote(id, { trashed: false }));
+    const id = await closeWith();
+    if (id) toast('Note moved to Trash', 'Undo', () => patchNote(id, undoPatch({ trashed: false }, pinned)));
   }
 
   async function edRestore() {
     cur.trashed = false;
     touch('trashed');
-    if (await closeEditor()) toast('Note restored');
+    if (await closeWith()) toast('Note restored');
   }
 
   async function edDeleteForever() {
@@ -494,6 +592,7 @@ export function createApp(options = {}) {
       cur.checklist = true;
     }
     touch('checklist', 'items', 'body');
+    closePops();
     fillEditor();
     if (cur.checklist) els.list.querySelector('.add .item-text')?.focus();
     else els.body.focus();
@@ -814,7 +913,7 @@ export function createApp(options = {}) {
     });
     els.body.addEventListener('input', () => { cur.body = els.body.value; touch('body'); autoGrow(); });
     els.pin.addEventListener('click', togglePin);
-    els.close.addEventListener('click', closeEditor);
+    els.close.addEventListener('click', () => closeEditor());
     els.dialog.addEventListener('cancel', (e) => {
       // The file input is inside the dialog, and closing its picker without a
       // choice sends a cancel event too.
@@ -825,8 +924,12 @@ export function createApp(options = {}) {
     });
     els.dialog.addEventListener('click', (e) => {
       if (e.target === els.dialog) closeEditor(); // backdrop click
-      else if (!e.target.closest('.pop, .ed-tools')) closePops();
     });
+    // In the capture phase, because a button in a popup may replace itself
+    // when it is clicked, and then it is no longer inside the popup.
+    els.dialog.addEventListener('click', (e) => {
+      if (!e.target.closest('.pop, .ed-tools')) closePops();
+    }, true);
     els.labelInput.addEventListener('input', renderLabelPop);
     els.labelInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.isComposing) {
@@ -864,7 +967,7 @@ export function createApp(options = {}) {
     // Save before the tab goes away (e.g. a phone switching apps).
     document.addEventListener('visibilitychange', () => { if (document.hidden && pending.size) flush(); });
     window.addEventListener('beforeunload', (e) => {
-      if (pending.size || saving || uploads.size) { flush(); e.preventDefault(); }
+      if (pending.size || saving || queued.size || uploads.size) { flush(); e.preventDefault(); }
     });
 
     window.addEventListener('hashchange', () => { route(); render(); window.scrollTo(0, 0); });

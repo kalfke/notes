@@ -233,6 +233,19 @@ test('failed card changes are rolled back', async () => {
   assert.equal(toastText(), 'Could not update note: disk full');
 });
 
+test('undo gives an archived or trashed note its pin back', async () => {
+  const { server } = await startApp({ notes: [{ id: 'a', body: 'x', pinned: true }] });
+  for (const title of ['Archive', 'Delete']) {
+    btn(card('a'), title).click();
+    await settle();
+    assert.equal(server.notes.get('a').pinned, false);
+    clickToast();
+    await settle();
+    const { pinned, archived, trashed } = server.notes.get('a');
+    assert.deepEqual({ pinned, archived, trashed }, { pinned: true, archived: false, trashed: false }, title);
+  }
+});
+
 test('patching a note that is gone does nothing', async () => {
   const { server, es } = await startApp({ notes: [{ id: 'a', title: 'A' }] });
   const pin = btn(card('a'), 'Pin note');

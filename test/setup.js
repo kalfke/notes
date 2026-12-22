@@ -132,7 +132,7 @@ export function fullNote(n) {
 }
 
 function patch(n, p, images) {
-  Object.assign(n, p, { updated: now() });
+  Object.assign(n, p, { updated: now(), rev: (n.rev ?? 0) + 1 });
   if (p.images) n.images = p.images.filter((img) => images.has(img.id) || img.keep);
   if (p.archived) n.pinned = false;
   if (p.pinned) n.archived = false;

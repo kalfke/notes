@@ -69,6 +69,14 @@ test('filterNotes by view, label and query', () => {
   assert.deepEqual(ids({ view: 'notes', query: 'zzz' }), []);
 });
 
+test('search ignores the checkbox marks', () => {
+  const list = note({ id: 'a', checklist: true, items: [{ id: '1', text: 'Milk', done: true }] });
+  const found = (query) => filterNotes([list], { view: 'notes', query }).length;
+  assert.equal(found('milk'), 1);
+  assert.equal(found('x'), 0);
+  assert.equal(found('['), 0);
+});
+
 test('applyPatch follows the server rules', () => {
   assert.equal(applyPatch(note({ pinned: true }), { archived: true }).pinned, false);
   assert.equal(applyPatch(note({ pinned: true }), { trashed: true }).pinned, false);
@@ -90,7 +98,14 @@ test('textToItems and itemsToText', () => {
   assert.match(textToItems('x')[0].id, /^[a-z0-9]+$/);
 });
 
+test('textToItems removes only real list markers', () => {
+  const texts = (s) => textToItems(s).map((i) => i.text);
+  assert.deepEqual(texts('-5 degrees\n--force\n*bold*'), ['-5 degrees', '--force', '*bold*']);
+  assert.deepEqual(texts('- a\n* b\n•c\n-[x] d'), ['a', 'b', 'c', 'd']);
+});
+
 test('routeFromHash', () => {
+  assert.deepEqual(routeFromHash('#label/100%'), { view: 'label', label: '100%' }, 'bad escape');
   assert.deepEqual(routeFromHash(''), { view: 'notes', label: null });
   assert.deepEqual(routeFromHash('#archive'), { view: 'archive', label: null });
   assert.deepEqual(routeFromHash('#trash'), { view: 'trash', label: null });
