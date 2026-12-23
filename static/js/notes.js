@@ -21,6 +21,10 @@ export function rid() {
   return Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 }
 
+// noteId makes an id in the server's format: 16 hex digits.
+export const noteId = () =>
+  [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, '0')).join('');
+
 export const clone = (o) => structuredClone(o);
 
 const byName = (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' });

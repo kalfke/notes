@@ -13,3 +13,6 @@ services:
 
 volumes:
   notes-data:
+    # Without a name, Compose adds the project name, and `make deploy` would
+    # use a different volume.
+    name: notes-data

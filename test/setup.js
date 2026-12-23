@@ -12,6 +12,11 @@ export const JPEG = [0xff, 0xd8, 0xff, 0xe0];
 export const GIF = [0x47, 0x49, 0x46, 0x38, 0x39, 0x61];
 export const WEBP = [...'RIFF'].map((c) => c.charCodeAt(0)).concat([0, 0, 0, 0], [...'WEBP'].map((c) => c.charCodeAt(0)));
 
+// A WebP file with the extended header; flag 0x02 means that it is animated.
+const webpX = (flags) => [...WEBP, ...[...'VP8X'].map((c) => c.charCodeAt(0)), 10, 0, 0, 0, flags];
+export const WEBP_ANIMATED = webpX(0x12); // animation and transparency
+export const WEBP_ALPHA = webpX(0x10);    // transparency only
+
 // imageFile makes a File whose first bytes are a real signature. The fake
 // createImageBitmap reports width and height from the options.
 export function imageFile(sig, { type = 'image/png', name = 'pic', width = 100, height = 80, unreadable = false } = {}) {
@@ -96,7 +101,7 @@ export class FakeServer {
     const id = path.split('/')[3];
     if (method === 'GET' && path === '/api/notes') return this.reply(200, [...this.notes.values()]);
     if (method === 'POST' && path === '/api/notes') {
-      const n = fullNote({ id: hex16(), created: now() });
+      const n = this.notes.get(body.id) ?? fullNote({ id: body.id ?? hex16(), created: now() });
       patch(n, body, this.images);
       this.notes.set(n.id, n);
       return this.reply(201, n);

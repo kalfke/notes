@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GIF, JPEG, PNG, WEBP, imageFile, setupDom, teardownDom } from './setup.js';
+import { GIF, JPEG, PNG, WEBP, WEBP_ALPHA, WEBP_ANIMATED, imageFile, setupDom, teardownDom } from './setup.js';
 import { IMAGE_MAX_DIM, imageFiles, imageGrid, imgEl, pastedImages, prepareImage, sniffType } from '../static/js/images.js';
 
 let stubs;
@@ -42,6 +42,18 @@ test('GIFs keep their animation even when big, whatever the stated type', async 
   const out = await prepareImage(f);
   assert.equal(out.blob, f);
   assert.equal(out.type, 'image/gif');
+});
+
+test('animated WebP files keep their animation even when big', async () => {
+  const f = imageFile(WEBP_ANIMATED, { type: 'image/webp', width: 3000, height: 1500 });
+  const out = await prepareImage(f);
+  assert.equal(out.blob, f);
+  assert.deepEqual([out.type, out.width, out.height], ['image/webp', 3000, 1500]);
+
+  const still = imageFile(WEBP_ALPHA, { type: 'image/webp', width: 5120, height: 1000 });
+  const scaled = await prepareImage(still);
+  assert.notEqual(scaled.blob, still);
+  assert.deepEqual([scaled.type, scaled.width, scaled.height], ['image/webp', IMAGE_MAX_DIM, 500]);
 });
 
 test('unknown types are converted to JPEG at their own size', async () => {

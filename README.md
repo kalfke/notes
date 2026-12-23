@@ -47,6 +47,8 @@ by other services. To change it, use `NOTES_PORT=9000 docker compose up -d`
 or `make deploy PORT=9000`. `make deploy` stops if something else on the Pi
 already listens on that port.
 
+Both ways to start the app keep the notes in the `notes-data` volume.
+
 Back up with `docker cp notes:/data .` (notes and images).
 
 ## Features
@@ -54,7 +56,8 @@ Back up with `docker cp notes:/data .` (notes and images).
 - Text notes and checklists (tick items straight from the card)
 - Images: paste from the clipboard, drag and drop, or pick a file. On a phone
   the picker also offers the camera and the photo library. Photos larger than
-  2560 px are scaled down in the browser before upload.
+  2560 px are scaled down in the browser before upload. GIFs and animated WebP
+  files are not scaled, so they keep their animation.
 - Pin, archive, trash (emptied automatically after 7 days), with undo
 - Colors, labels (sidebar filter), and search
 - Live sync across devices over Server-Sent Events. Edits send only the changed

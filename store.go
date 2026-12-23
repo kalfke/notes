@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -49,6 +50,9 @@ type Note struct {
 // NotePatch carries the fields a client wants to change. Nil fields are left
 // alone, so two devices changing different fields don't overwrite each other.
 type NotePatch struct {
+	// ID is only used to create a note. The browser picks it, so a create that
+	// is sent again because the response was lost does not make a second note.
+	ID        string    `json:"id"`
 	Title     *string   `json:"title"`
 	Body      *string   `json:"body"`
 	Checklist *bool     `json:"checklist"`
@@ -188,6 +192,9 @@ func cleanLabels(in []string) ([]string, error) {
 	return out, nil
 }
 
+// noteID matches the ids newID makes.
+var noteID = regexp.MustCompile(`^[0-9a-f]{16}$`)
+
 func newID() string {
 	b := make([]byte, 8)
 	rand.Read(b) // never returns an error; it crashes the program instead
@@ -278,11 +285,22 @@ func (s *Store) SweepImages(cutoff time.Time) (int, error) {
 	return s.images.Sweep(refs, cutoff)
 }
 
+// Create adds a note. If p.ID names a note that exists, the browser is sending
+// a create again, so that note is updated instead.
 func (s *Store) Create(p NotePatch) (Note, error) {
+	id := p.ID
+	if id == "" {
+		id = newID()
+	} else if !noteID.MatchString(id) {
+		return Note{}, ValidationError("invalid note id")
+	}
 	now := time.Now().UTC()
-	n := &Note{ID: newID(), Created: now, Items: []Item{}, Images: []Image{}, Labels: []string{}}
+	n := &Note{ID: id, Created: now, Items: []Item{}, Images: []Image{}, Labels: []string{}}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, ok := s.notes[id]; ok {
+		return s.update(id, p)
+	}
 	if err := n.apply(p, now, s.images.Exists); err != nil {
 		return Note{}, err
 	}
@@ -297,6 +315,11 @@ func (s *Store) Create(p NotePatch) (Note, error) {
 func (s *Store) Update(id string, p NotePatch) (Note, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.update(id, p)
+}
+
+// update changes one note. Callers hold s.mu.
+func (s *Store) update(id string, p NotePatch) (Note, error) {
 	old, ok := s.notes[id]
 	if !ok {
 		return Note{}, ErrNotFound

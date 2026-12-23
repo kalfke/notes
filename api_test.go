@@ -443,3 +443,32 @@ func TestDecodeLimit(t *testing.T) {
 		t.Errorf("decoded a bad type: %d", rec.Code)
 	}
 }
+
+func TestCreateSentAgain(t *testing.T) {
+	s := newTestServer(t)
+	const id = "0123456789abcdef"
+	create := func(title string) Note {
+		res := s.do(t, "POST", "/api/notes", `{"id":"`+id+`","title":"`+title+`"}`)
+		return decodeNote(t, wantStatus(t, res, http.StatusCreated))
+	}
+	first, second := create("a"), create("b")
+	if first.ID != id || second.ID != id {
+		t.Errorf("ids %q and %q, want %q", first.ID, second.ID, id)
+	}
+	if !second.Created.Equal(first.Created) || second.Rev <= first.Rev {
+		t.Errorf("second create did not update the note: %+v, then %+v", first, second)
+	}
+	if list := s.app.store.List(); len(list) != 1 || list[0].Title != "b" {
+		t.Errorf("notes = %+v", list)
+	}
+
+	for _, bad := range []string{"x", "../../etc/passwd", "0123456789ABCDEF", id + "0"} {
+		wantStatus(t, s.do(t, "POST", "/api/notes", `{"id":"`+bad+`"}`), http.StatusBadRequest)
+	}
+
+	// An id in an update does not change which note is updated.
+	res := s.do(t, "PATCH", "/api/notes/"+id, `{"id":"fedcba9876543210","title":"c"}`)
+	if n := decodeNote(t, wantStatus(t, res, http.StatusOK)); n.ID != id {
+		t.Errorf("update changed the id to %q", n.ID)
+	}
+}

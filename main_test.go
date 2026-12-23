@@ -197,3 +197,20 @@ func TestMaintenanceQuiet(t *testing.T) {
 		t.Errorf("log %q", buf.String())
 	}
 }
+
+// Both ways to deploy must use the same volume, or changing from one to the
+// other seems to lose every note.
+func TestDeploysShareVolume(t *testing.T) {
+	for file, want := range map[string]string{
+		"compose.yaml": `(?m)^volumes:\n  notes-data:\n(?:    #.*\n)*    name: notes-data$`,
+		"Makefile":     `-v notes-data:/data `,
+	} {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !regexp.MustCompile(want).Match(b) {
+			t.Errorf("%s does not use the volume notes-data", file)
+		}
+	}
+}

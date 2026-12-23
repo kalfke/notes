@@ -18,7 +18,7 @@ test('a new note is created once with every field, then patched field by field',
   await settle();
   assert.equal(posts(server).length, 1);
   assert.deepEqual(Object.keys(posts(server)[0].body).sort(),
-    ['archived', 'body', 'checklist', 'color', 'images', 'items', 'labels', 'pinned', 'title', 'trashed']);
+    ['archived', 'body', 'checklist', 'color', 'id', 'images', 'items', 'labels', 'pinned', 'title', 'trashed']);
   assert.equal(posts(server)[0].body.body, 'World');
 
   type($('ed-body'), 'World!');

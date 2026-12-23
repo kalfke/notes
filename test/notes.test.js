@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  applyPatch, clone, columnCount, filterNotes, fmtTime, isBlank, itemsToText, labelsInUse, newNote,
+  applyPatch, clone, columnCount, filterNotes, fmtTime, isBlank, itemsToText, labelsInUse, newNote, noteId,
   noteText, rid, routeFromHash, sortLabels, textToItems,
 } from '../static/js/notes.js';
 
@@ -11,6 +11,12 @@ test('rid makes distinct ids', () => {
   const a = rid();
   assert.match(a, /^[a-z0-9]+$/);
   assert.notEqual(a, rid());
+});
+
+test('noteId makes distinct ids in the server format', () => {
+  const a = noteId();
+  assert.match(a, /^[0-9a-f]{16}$/);
+  assert.notEqual(a, noteId());
 });
 
 test('clone is deep', () => {

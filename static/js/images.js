@@ -24,6 +24,13 @@ export async function sniffType(blob) {
   return '';
 }
 
+// isAnimatedWebP reads the animation flag in the header of an extended
+// ("VP8X") WebP file. The simple WebP formats cannot hold an animation.
+async function isAnimatedWebP(blob) {
+  const b = new Uint8Array(await blob.slice(12, 21).arrayBuffer());
+  return String.fromCharCode(...b.slice(0, 4)) === 'VP8X' && (b[8] & 0x02) !== 0;
+}
+
 export const imageURL = (img) => `/api/images/${img.id}`;
 
 export function imgEl(img) {
@@ -49,10 +56,11 @@ export function imageGrid(images, limit, extra = []) {
 }
 
 // prepareImage makes a file ready for upload. Phone photos are often 4000 px
-// or more and several MB, so they are scaled down; GIFs keep their animation,
-// so they go as they are.
+// or more and several MB, so they are scaled down. A canvas keeps only one frame,
+// so GIFs and animated WebP files go as they are.
 export async function prepareImage(file) {
   const type = await sniffType(file);
+  const keep = type === 'image/gif' || (type === 'image/webp' && await isAnimatedWebP(file));
   let bmp;
   try {
     // Phone cameras store the rotation separately; apply it to the pixels.
@@ -64,7 +72,7 @@ export async function prepareImage(file) {
     let w = bmp.width;
     let ht = bmp.height;
     const big = Math.max(w, ht) > IMAGE_MAX_DIM;
-    if (type && (!big || type === 'image/gif')) return { blob: file, type, width: w, height: ht };
+    if (type && (!big || keep)) return { blob: file, type, width: w, height: ht };
     const scale = Math.min(1, IMAGE_MAX_DIM / Math.max(w, ht));
     w = Math.round(w * scale);
     ht = Math.round(ht * scale);

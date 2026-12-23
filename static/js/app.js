@@ -5,7 +5,7 @@ import { h, icon, iconBtn, linkify } from './dom.js';
 import { imageGrid, imageURL, imageFiles, pastedImages } from './images.js';
 import {
   COLORS, FIELDS, applyPatch, clone, columnCount, filterNotes, fmtTime, isBlank,
-  itemsToText, labelsInUse, newNote, noteText, rid, routeFromHash, sortLabels, textToItems, CARD_W,
+  itemsToText, labelsInUse, newNote, noteId, noteText, rid, routeFromHash, sortLabels, textToItems, CARD_W,
 } from './notes.js';
 
 const DEFAULTS = {
@@ -173,13 +173,22 @@ export function createApp(options = {}) {
 
   async function emptyTrash() {
     if (!confirm('Empty Trash? All notes in Trash will be permanently deleted.')) return;
-    try {
-      await api.request('DELETE', '/api/trash');
-      for (const [id, n] of state.notes) if (n.trashed) forget(id);
-      render();
-    } catch (e) {
-      toast(`Could not empty Trash: ${e.message}`);
-    }
+    // Notes shown as restored whose change the server has not confirmed yet.
+    const restored = [...confirmed.values()].filter((n) => n.trashed && !state.notes.get(n.id).trashed);
+    // Wait for earlier changes, or the server would delete those notes too.
+    await enqueue(async () => {
+      if (restored.some((n) => confirmed.get(n.id)?.trashed)) {
+        toast('Could not empty Trash: a restored note was not saved');
+        return;
+      }
+      try {
+        await api.request('DELETE', '/api/trash');
+        for (const [id, n] of confirmed) if (n.trashed) forget(id);
+        render();
+      } catch (e) {
+        toast(`Could not empty Trash: ${e.message}`);
+      }
+    });
   }
 
   // ---------- views ----------
@@ -367,7 +376,10 @@ export function createApp(options = {}) {
   }
 
   function newDraft(checklist, focus = true) {
-    openEditor(null, newNote({ checklist, labels: state.view === 'label' ? [state.label] : [] }), focus);
+    // The id for the first save is fixed now, so a repeated save cannot make a
+    // second note. The note gets its id only when the server has it.
+    const draftId = noteId();
+    openEditor(null, newNote({ draftId, checklist, labels: state.view === 'label' ? [state.label] : [] }), focus);
   }
 
   function fillEditor() {
@@ -443,7 +455,7 @@ export function createApp(options = {}) {
     if (!ed.id && isBlank(ed)) return;
     const fields = [...pending];
     pending.clear();
-    const body = {};
+    const body = ed.id ? {} : { id: ed.draftId };
     for (const f of ed.id ? fields : FIELDS) body[f] = ed[f];
     saving++;
     fields.forEach((f) => inflight.add(f));

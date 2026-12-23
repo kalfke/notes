@@ -1,7 +1,7 @@
 import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fullNote, settle } from './setup.js';
-import { $, btn, card, cards, editorOpen, same, startApp, stopApp, toastText, tool, type } from './app-helpers.js';
+import { fullNote, settle, sleep, waitFor } from './setup.js';
+import { $, btn, card, cards, editorOpen, navigate, same, startApp, stopApp, toastText, tool, type } from './app-helpers.js';
 
 afterEach(stopApp);
 
@@ -246,4 +246,62 @@ test('items ticked faster than the server answers all stay ticked', async () => 
   }
   await settle();
   assert.deepEqual(server.notes.get('a').items.map((i) => i.done), [true, true, true]);
+});
+
+test('a new note is created once when the response is lost', async () => {
+  const { server } = await startApp();
+  const send = globalThis.fetch;
+  let lost = 0;
+  globalThis.fetch = async (path, init) => {
+    const res = await send(path, init);
+    if (init?.method === 'POST' && !lost++) throw new TypeError('network error');
+    return res;
+  };
+  $('new-note').click();
+  type($('ed-body'), 'hello');
+  await waitFor(() => lost > 1, 'the second try');
+  await settle();
+  assert.equal(server.notes.size, 1);
+  assert.equal(cards().length, 1);
+  assert.equal([...server.notes.values()][0].body, 'hello');
+
+  // Later changes go to the same note, and the next draft is a new one.
+  type($('ed-body'), 'hello again');
+  await settle();
+  assert.deepEqual([...server.notes.values()].map((n) => n.body), ['hello again']);
+  $('ed-close').click();
+  await settle();
+  $('new-note').click();
+  type($('ed-body'), 'second');
+  await settle();
+  assert.equal(server.notes.size, 2);
+});
+
+test('empty trash waits for a restore that is still being sent', async () => {
+  const { server } = await startApp({ notes: [{ id: 'a', trashed: true }, { id: 'b', trashed: true }] });
+  await navigate('#trash');
+  const send = globalThis.fetch;
+  globalThis.fetch = async (path, init) => {
+    if (init?.method === 'PATCH') await sleep(20); // a slow request
+    return send(path, init);
+  };
+  btn(card('a'), 'Restore').click();
+  $('empty-trash').click();
+  await waitFor(() => !server.notes.has('b'), 'the trash to be empty');
+  await settle();
+  assert.equal(server.notes.get('a')?.trashed, false);
+  await navigate('#');
+  assert.ok(card('a'));
+});
+
+test('empty trash deletes nothing when a restore failed', async () => {
+  const { server } = await startApp({ notes: [{ id: 'a', trashed: true }, { id: 'b', trashed: true }] });
+  await navigate('#trash');
+  server.failNext('PATCH', '/api/notes/a');
+  btn(card('a'), 'Restore').click();
+  $('empty-trash').click();
+  await settle();
+  assert.equal(server.notes.size, 2);
+  assert.equal(toastText(), 'Could not empty Trash: a restored note was not saved');
+  assert.equal(cards().length, 2);
 });
