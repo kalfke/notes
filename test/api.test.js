@@ -58,3 +58,12 @@ test('the default fetch is the global one', async () => {
   globalThis.fetch = (...a) => server.fetch(...a);
   assert.deepEqual(await createApi('x').request('GET', '/api/notes'), []);
 });
+
+test('a request without an answer ends after the time limit', async () => {
+  const stuck = (_path, { signal }) => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason));
+  });
+  const slow = createApi('t', stuck, { request: 5, upload: 5 });
+  await assert.rejects(slow.request('GET', '/api/notes'), /the server did not answer/);
+  await assert.rejects(slow.uploadImage(imageFile(PNG)), /the server did not answer/);
+});

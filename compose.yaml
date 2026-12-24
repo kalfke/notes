@@ -8,6 +8,8 @@ services:
       # Host port 8088: 8080 and 8083-8087 are taken by other services on the Pi.
       # Override with NOTES_PORT=9000 docker compose up -d
       - "${NOTES_PORT:-8088}:8080"
+    # Extra host names, e.g. behind a reverse proxy: NOTES_HOSTS=notes.example.com
+    command: ["-hosts", "${NOTES_HOSTS:-}"]
     volumes:
       - notes-data:/data
 

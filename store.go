@@ -63,6 +63,8 @@ type NotePatch struct {
 	Pinned    *bool     `json:"pinned"`
 	Archived  *bool     `json:"archived"`
 	Trashed   *bool     `json:"trashed"`
+	// Base is optional. Without it, Body and Items replace the stored ones.
+	Base *NoteBase `json:"base"`
 }
 
 var validColors = []string{"", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "brown", "gray"}
@@ -86,7 +88,8 @@ func (e ValidationError) Error() string { return string(e) }
 // apply mutates n according to p. exists reports whether an image file is
 // present. On error n may be partly modified, so callers apply patches to a
 // copy.
-func (n *Note) apply(p NotePatch, now time.Time, exists func(string) bool) error {
+func (n *Note) apply(p NotePatch, now time.Time, exists func(string) (bool, error)) error {
+	p = p.rebase(n)
 	if p.Title != nil {
 		if utf8.RuneCountInString(*p.Title) > maxTitleLen {
 			return ValidationError("title is too long")
@@ -157,18 +160,47 @@ func (n *Note) apply(p NotePatch, now time.Time, exists func(string) bool) error
 	return nil
 }
 
+// rebase returns p with Body and Items merged into the current content of n.
+// Switching between text and checklist replaces the content as a whole.
+func (p NotePatch) rebase(n *Note) NotePatch {
+	if p.Base == nil || p.Checklist != nil {
+		return p
+	}
+	// If another device switched the note between text and checklist, this edit
+	// is for content that the note no longer has.
+	if p.Body != nil && p.Base.Body != nil {
+		if n.Checklist {
+			p.Body = nil
+		} else {
+			body := mergeText(*p.Base.Body, *p.Body, n.Body)
+			p.Body = &body
+		}
+	}
+	if p.Items != nil && p.Base.Items != nil {
+		if !n.Checklist {
+			p.Items = nil
+		} else {
+			items := mergeItems(*p.Base.Items, *p.Items, n.Items)
+			p.Items = &items
+		}
+	}
+	return p
+}
+
 func cleanItems(in []Item) ([]Item, error) {
 	if len(in) > maxItems {
 		return nil, ValidationError("too many checklist items")
 	}
 	out := make([]Item, 0, len(in))
+	seen := make(map[string]bool, len(in))
 	for _, it := range in {
 		if utf8.RuneCountInString(it.Text) > maxItemLen {
 			return nil, ValidationError("checklist item is too long")
 		}
-		if it.ID == "" || len(it.ID) > 64 {
+		if it.ID == "" || len(it.ID) > 64 || seen[it.ID] {
 			it.ID = newID()
 		}
+		seen[it.ID] = true
 		out = append(out, it)
 	}
 	return out, nil
@@ -230,6 +262,9 @@ func OpenStore(path string, images *ImageStore) (*Store, error) {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 	for _, n := range list {
+		if n == nil {
+			continue // a "null" entry, from a file edited by hand
+		}
 		if n.Items == nil {
 			n.Items = []Item{}
 		}
@@ -413,6 +448,18 @@ func (s *Store) save() error {
 	}
 	if err != nil {
 		os.Remove(tmp)
+		return err
 	}
-	return err
+	if dir, err := os.Open(filepath.Dir(s.path)); err == nil {
+		syncDir(dir)
+	}
+	return nil
+}
+
+// syncDir makes a rename in dir survive a power loss, and closes dir. The new
+// file is already in place and some file systems cannot sync a directory, so
+// an error here does not make the save fail.
+func syncDir(dir *os.File) {
+	dir.Sync()
+	dir.Close()
 }

@@ -17,7 +17,7 @@
     </div>
     <label class="search">
       <span data-icon="search"></span>
-      <input id="search" type="search" placeholder="Search" autocomplete="off" spellcheck="false">
+      <input id="search" type="search" placeholder="Search" aria-label="Search notes" autocomplete="off" spellcheck="false">
       <button id="search-clear" class="icon-btn small" type="button" aria-label="Clear search" title="Clear search" data-icon="close" hidden></button>
     </label>
     <span id="conn" class="conn" title="Connecting…" aria-live="polite"></span>
@@ -57,10 +57,10 @@
       <div class="ed-scroll">
         <div id="ed-images" class="imgs ed-imgs" hidden></div>
         <div class="ed-head">
-          <input id="ed-title" class="ed-title" placeholder="Title" autocomplete="off">
+          <input id="ed-title" class="ed-title" placeholder="Title" aria-label="Title" maxlength="1000" autocomplete="off">
           <button id="ed-pin" class="icon-btn" type="button"></button>
         </div>
-        <textarea id="ed-body" class="ed-body" placeholder="Take a note…" rows="3"></textarea>
+        <textarea id="ed-body" class="ed-body" placeholder="Take a note…" aria-label="Note text" rows="3"></textarea>
         <div id="ed-list" class="ed-list" hidden></div>
         <div id="ed-labels" class="chips"></div>
         <div id="ed-meta" class="ed-meta"></div>
@@ -75,7 +75,7 @@
       <input id="file-input" type="file" accept="image/*" multiple hidden>
       <div id="label-pop" class="pop label-pop" hidden>
         <div class="pop-title">Label note</div>
-        <input id="label-input" placeholder="Enter label name" autocomplete="off" maxlength="50">
+        <input id="label-input" placeholder="Enter label name" aria-label="Label name" autocomplete="off" maxlength="50">
         <div id="label-options" class="label-options"></div>
       </div>
     </div>

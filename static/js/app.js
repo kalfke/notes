@@ -1,16 +1,16 @@
 // The notes app: views, the editor, live sync and image input.
 
-import { createApi } from './api.js';
+import { ApiError, createApi } from './api.js';
 import { h, icon, iconBtn, linkify } from './dom.js';
 import { imageGrid, imageURL, imageFiles, pastedImages } from './images.js';
 import {
-  COLORS, FIELDS, applyPatch, clone, columnCount, filterNotes, fmtTime, isBlank,
-  itemsToText, labelsInUse, newNote, noteId, noteText, rid, routeFromHash, sortLabels, textToItems, CARD_W,
+  COLORS, FIELDS, applyPatch, clone, columnCount, contentOf, filterNotes, fmtTime, isBlank,
+  itemsToBody, labelsInUse, newNote, noteId, noteText, rid, routeFromHash, sortLabels, textToItems, CARD_W,
 } from './notes.js';
 
 const DEFAULTS = {
   saveDelay: 500,       // autosave after typing stops for this long
-  retryDelay: 3000,     // retry a failed save after this long
+  retryDelay: 3000,     // retry a failed save or connection after this long
   toastDelay: 3000,
   toastActionDelay: 6000,
   narrowWidth: 800,     // below this the sidebar is a drawer
@@ -20,6 +20,7 @@ const CARD_TEXT_LIMIT = 3000;
 const CARD_ITEM_LIMIT = 10;
 const CARD_IMAGE_LIMIT = 6;
 const BIG_TEXT_LIMIT = 60;
+const ITEM_MAX = 10_000; // characters, the same limit as on the server
 
 export function createApp(options = {}) {
   const opt = { ...DEFAULTS, ...options };
@@ -76,14 +77,25 @@ export function createApp(options = {}) {
   // after earlier ones.
   let saveChain = Promise.resolve();
   function enqueue(job) {
-    saveChain = saveChain.then(job);
+    // One broken job must not stop every later save.
+    saveChain = saveChain.then(job).catch((e) => {
+      console.error(e);
+      toast(`Something went wrong: ${e.message}`);
+      return false;
+    });
     return saveChain;
   }
 
   let loadStarted = 0;
   let loadShown = 0;
 
-  async function load() {
+  // A request that got no answer may still have reached the server, and this
+  // tab ignores the event for its own change. So ask what is stored now.
+  function reloadIfUnsure(e) {
+    if (!(e instanceof ApiError)) load({ quiet: true });
+  }
+
+  async function load({ quiet = false } = {}) {
     const seq = ++loadStarted;
     try {
       let list;
@@ -107,17 +119,28 @@ export function createApp(options = {}) {
       syncEditor();
       render();
     } catch (e) {
-      toast(`Could not load notes: ${e.message}`);
+      if (!quiet) toast(`Could not load notes: ${e.message}`);
     }
   }
 
+  let reconnectTimer = null;
+
   function connect() {
+    clearTimeout(reconnectTimer);
+    if (events) return;
     events = new EventSource('/api/events');
     events.onopen = () => {
       setConn(true);
       load(); // (re)sync anything missed while disconnected
     };
-    events.onerror = () => setConn(false);
+    events.onerror = () => {
+      setConn(false);
+      // The browser reconnects by itself after a lost connection, but not
+      // after an error response, e.g. from a proxy while the server restarts.
+      if (events?.readyState !== 2) return; // 2 is EventSource.CLOSED
+      disconnect();
+      reconnectTimer = setTimeout(connect, opt.retryDelay);
+    };
     events.onmessage = (e) => {
       const ev = JSON.parse(e.data);
       if (ev.origin === clientId) return;
@@ -130,6 +153,12 @@ export function createApp(options = {}) {
       }
       render();
     };
+  }
+
+  function disconnect() {
+    clearTimeout(reconnectTimer);
+    events?.close();
+    events = null;
   }
 
   function setConn(ok) {
@@ -148,6 +177,7 @@ export function createApp(options = {}) {
         accept(await api.request('PATCH', `/api/notes/${id}`, patch));
       } catch (e) {
         toast(`Could not update note: ${e.message}`);
+        reloadIfUnsure(e);
       }
       const rest = queued.get(id).filter((p) => p !== patch);
       if (rest.length) queued.set(id, rest);
@@ -168,6 +198,7 @@ export function createApp(options = {}) {
       render();
     } catch (e) {
       toast(`Could not delete note: ${e.message}`);
+      reloadIfUnsure(e);
     }
   }
 
@@ -187,6 +218,7 @@ export function createApp(options = {}) {
         render();
       } catch (e) {
         toast(`Could not empty Trash: ${e.message}`);
+        reloadIfUnsure(e);
       }
     });
   }
@@ -204,7 +236,40 @@ export function createApp(options = {}) {
     label: ['label', 'No notes with this label yet'],
   };
 
+  // Rendering replaces the cards and the sidebar, so the keyboard focus has to
+  // be put back on the same card and button afterwards.
+  const allCards = () => [...els.main.querySelectorAll('.card')];
+  const controls = (el) => [...el.querySelectorAll('a, button')];
+
+  function focusSpot() {
+    const active = document.activeElement;
+    const el = active?.closest('.card');
+    if (el) return { id: el.dataset.id, pos: allCards().indexOf(el), control: controls(el).indexOf(active) };
+    if (els.sidebar.contains(active)) return { nav: active.title };
+    return null;
+  }
+
+  function restoreFocus(spot) {
+    if (!spot) return;
+    let target;
+    if (spot.nav !== undefined) {
+      target = [...els.sidebar.children].find((b) => b.title === spot.nav);
+    } else {
+      const all = allCards();
+      const same = all.find((c) => c.dataset.id === spot.id);
+      // If the card is gone, e.g. archived, go on with the one in its place.
+      target = same ? controls(same)[spot.control] ?? same : all[Math.min(spot.pos, all.length - 1)];
+    }
+    target?.focus({ preventScroll: true });
+  }
+
   function render() {
+    const spot = focusSpot();
+    renderContent();
+    restoreFocus(spot);
+  }
+
+  function renderContent() {
     renderSidebar();
     const name = viewName();
     els.viewTitle.textContent = name;
@@ -320,7 +385,10 @@ export function createApp(options = {}) {
     const row = (it) => h('li', { class: it.done ? 'done' : '' },
       h('button', {
         type: 'button', class: 'check', title: it.done ? 'Uncheck' : 'Check', disabled: n.trashed,
-        onclick: () => patchNote(n.id, { items: n.items.map((i) => (i.id === it.id ? { ...i, done: !i.done } : i)) }),
+        onclick: () => patchNote(n.id, {
+          items: n.items.map((i) => (i.id === it.id ? { ...i, done: !i.done } : i)),
+          base: { items: n.items },
+        }),
       }, icon(it.done ? 'boxOn' : 'boxOff')),
       h('span', null, linkify(it.text)));
     open.slice(0, CARD_ITEM_LIMIT).forEach((it) => ul.append(row(it)));
@@ -354,6 +422,8 @@ export function createApp(options = {}) {
   // ---------- editor ----------
 
   let cur = null;             // working copy of the note being edited
+  let base = null;            // body and items as the server had them when the edits began
+  let opened = null;          // the content before the edits, to restore a cleared note
   const pending = new Set();  // fields changed since the last save
   const inflight = new Set(); // fields in the save that is running now
   const uploads = new Set();  // image uploads in progress for the open note
@@ -363,6 +433,8 @@ export function createApp(options = {}) {
 
   function openEditor(id, draft, focus = true) {
     cur = id ? clone(state.notes.get(id)) : draft;
+    base = clone({ body: cur.body, items: cur.items });
+    opened = contentOf(cur);
     pending.clear();
     uploads.clear();
     status = '';
@@ -449,14 +521,26 @@ export function createApp(options = {}) {
     return enqueue(doSave);
   }
 
+  // A 4xx answer means that the server refuses the change, so sending the same
+  // change again does not help. The next edit is sent as usual.
+  const refused = (e) => e instanceof ApiError && e.status >= 400 && e.status < 500 && ![408, 429].includes(e.status);
+
+  // doSave returns false if the save failed.
   async function doSave() {
     const ed = cur;
-    if (!ed || !pending.size) return;
-    if (!ed.id && isBlank(ed)) return;
+    if (!ed || !pending.size) return true;
+    if (!ed.id && isBlank(ed)) return true;
     const fields = [...pending];
     pending.clear();
     const body = ed.id ? {} : { id: ed.draftId };
     for (const f of ed.id ? fields : FIELDS) body[f] = ed[f];
+    const sent = clone({ body: ed.body, items: ed.items });
+    // With the old content the server can merge changes from other devices.
+    // Switching between text and checklist replaces all content instead.
+    if (ed.id && !fields.includes('checklist')) {
+      const old = Object.fromEntries(Object.entries(base).filter(([f]) => fields.includes(f)));
+      if (Object.keys(old).length) body.base = old;
+    }
     saving++;
     fields.forEach((f) => inflight.add(f));
     setStatus('Saving…');
@@ -468,9 +552,9 @@ export function createApp(options = {}) {
         fields.forEach((f) => pending.add(f));
         setStatus(`Not saved: ${e.message}`);
         clearTimeout(saveTimer);
-        saveTimer = setTimeout(flush, opt.retryDelay);
+        if (!refused(e)) saveTimer = setTimeout(flush, opt.retryDelay);
       }
-      return;
+      return false;
     } finally {
       saving--;
       inflight.clear();
@@ -478,32 +562,64 @@ export function createApp(options = {}) {
     accept(n);
     ed.id = n.id;
     ed.created = n.created;
-    if (cur === ed) setStatus('');
+    if (cur === ed) {
+      for (const f of Object.keys(sent)) if (f in body) base[f] = sent[f];
+      setStatus('');
+    }
     syncEditor(); // changes from other devices to fields that were being saved
     render();
+    return true;
   }
 
   // closeEditor saves and closes the open note. It returns the note's id, or
   // null if the note is still open or its last changes were not saved.
-  // Blank notes are deleted, unless keepBlank is set or they are in the trash.
-  async function closeEditor({ keepBlank = false } = {}) {
-    if (!cur) return null;
-    const ed = cur;
+  // Blank notes are removed, unless keepBlank is set or they are in the trash.
+  // Closing again while it is still saving joins the close that is running.
+  let closing = null;
+  function closeEditor({ keepBlank = false } = {}) {
+    if (!cur) return Promise.resolve(null);
+    if (closing?.ed !== cur) {
+      const job = { ed: cur, keepBlank: false };
+      closing = job;
+      job.done = finishClose(job).finally(() => { if (closing === job) closing = null; });
+    }
+    closing.keepBlank ||= keepBlank;
+    return closing.done;
+  }
+
+  async function finishClose(job) {
+    const { ed } = job;
     // Wait for pictures still uploading so they are saved with the note.
     if (uploads.size) await Promise.allSettled([...uploads]);
     if (cur !== ed) return null;
-    await flush();
-    if (cur !== ed) return null;
-    const discardable = !ed.id && isBlank(ed); // an empty draft is never saved
-    const unsaved = pending.size > 0 && !discardable;
+    if (pending.size) setStatus('Saving…');
+    const discardable = () => !ed.id && isBlank(ed); // an empty draft is never saved
+    let saved;
+    do { // the user may type more during a save
+      saved = await flush();
+      if (cur !== ed) return null;
+    } while (saved && pending.size && !discardable());
+    const unsaved = pending.size > 0 && !discardable();
     if (unsaved && !confirm('Your latest changes could not be saved. Close anyway?')) return null;
     pending.clear();
     clearTimeout(saveTimer);
     cur = null;
     els.dialog.close();
-    if (ed.id && !unsaved && !keepBlank && !ed.trashed && isBlank(ed)) await deleteForever(ed.id);
+    if (unsaved) load({ quiet: true }); // the server may have part of the changes
+    else if (ed.id && !job.keepBlank && !ed.trashed && isBlank(ed)) await removeBlank(ed, opened);
     render();
+    // The dialog gives the focus back to the old card, which is replaced now.
+    const active = document.activeElement;
+    if (ed.id && !cur && (active === document.body || els.dialog.contains(active))) restoreFocus({ id: ed.id, pos: 0, control: -1 });
     return unsaved ? null : ed.id;
+  }
+
+  // removeBlank deletes a note that never had content. A note that was cleared
+  // goes to the trash with its old content, in case that was a mistake.
+  async function removeBlank(ed, before) {
+    if (isBlank(before)) { await deleteForever(ed.id); return; }
+    toast('Empty note moved to Trash', 'Undo', () => patchNote(ed.id, undoPatch({ trashed: false }, ed.pinned)));
+    await patchNote(ed.id, { ...before, trashed: true });
   }
 
   // Bring the open note up to date with changes from other devices. Fields
@@ -512,6 +628,7 @@ export function createApp(options = {}) {
     const n = cur?.id && state.notes.get(cur.id);
     if (!n) return;
     cur.updated = n.updated;
+    for (const f of Object.keys(base)) if (!pending.has(f) && !inflight.has(f)) base[f] = clone(n[f]);
     const changed = FIELDS.filter((f) =>
       !pending.has(f) && !inflight.has(f) && JSON.stringify(cur[f]) !== JSON.stringify(n[f]));
     if (!changed.length) { updateMeta(); return; }
@@ -522,6 +639,7 @@ export function createApp(options = {}) {
     const sel = inText || inList ? [active.selectionStart, active.selectionEnd] : null;
     const itemId = inList ? active.closest('.item').dataset.id : null;
     for (const f of changed) cur[f] = clone(n[f]);
+    if (!isBlank(cur)) for (const f of changed) if (f in opened) opened[f] = clone(n[f]);
     fillEditor();
     if (inText) active.setSelectionRange(...sel);
     else if (itemId && cur.checklist && cur.items.some((i) => i.id === itemId)) focusItem(itemId, sel[0]);
@@ -595,7 +713,7 @@ export function createApp(options = {}) {
 
   function toggleChecklist() {
     if (cur.checklist) {
-      cur.body = itemsToText(cur.items);
+      cur.body = itemsToBody(cur.items);
       cur.items = [];
       cur.checklist = false;
     } else {
@@ -618,17 +736,7 @@ export function createApp(options = {}) {
     const done = cur.items.filter((i) => i.done);
     const rows = open.map((it) => itemRow(it, ro));
     if (!ro) {
-      const add = h('input', {
-        type: 'text', class: 'item-text', placeholder: 'List item', 'aria-label': 'New list item',
-        oninput: () => {
-          const it = { id: rid(), text: add.value, done: false };
-          cur.items.push(it);
-          touch('items');
-          renderList();
-          focusItem(it.id, it.text.length);
-        },
-      });
-      rows.push(h('div', { class: 'item add' }, icon('plus'), add));
+      rows.push(addRow());
     }
     if (done.length) {
       rows.push(h('div', { class: 'done-hdr' }, `${done.length} completed item${done.length > 1 ? 's' : ''}`));
@@ -638,22 +746,51 @@ export function createApp(options = {}) {
   }
 
   function itemRow(it, ro) {
+    const row = h('div', { class: 'item' }, h('input', { type: 'text', class: 'item-text', value: it.text, readOnly: ro, maxlength: ITEM_MAX }));
+    fillRow(row, it, ro);
+    return row;
+  }
+
+  // fillRow makes row, which holds a text input, the row of item it.
+  function fillRow(row, it, ro) {
+    const tx = row.querySelector('.item-text');
     const cb = h('input', {
       type: 'checkbox', checked: it.done, disabled: ro, 'aria-label': 'Done',
       onchange: () => { it.done = cb.checked; touch('items'); renderList(); },
     });
-    const tx = h('input', {
-      type: 'text', class: 'item-text', value: it.text, readOnly: ro, 'aria-label': 'List item',
-      oninput: () => { it.text = tx.value; touch('items'); },
-      // Enter and Backspace change the list, so a note in the trash gets none.
-      onkeydown: ro ? null : (e) => itemKey(e, it, tx),
-    });
-    return h('div', { class: `item${it.done ? ' done' : ''}`, 'data-id': it.id }, cb, tx,
-      ro ? null : iconBtn('close', 'Delete item', () => {
+    tx.setAttribute('aria-label', 'List item');
+    tx.addEventListener('input', () => { it.text = tx.value; touch('items'); });
+    // Enter and Backspace change the list, so a note in the trash gets none.
+    if (!ro) tx.addEventListener('keydown', (e) => itemKey(e, it, tx));
+    row.classList.toggle('done', !!it.done);
+    row.dataset.id = it.id;
+    row.prepend(cb);
+    if (!ro) {
+      row.append(iconBtn('close', 'Delete item', () => {
         cur.items = cur.items.filter((i) => i !== it);
         touch('items');
         renderList();
       }, 'item-del'));
+    }
+  }
+
+  // addRow is the empty row at the end. When the user types in it, it becomes
+  // the row of a new item and a new empty row follows. The input itself stays
+  // in the page: replacing it would break typing in Japanese or Chinese.
+  function addRow() {
+    const tx = h('input', { type: 'text', class: 'item-text', placeholder: 'List item', 'aria-label': 'New list item', maxlength: ITEM_MAX });
+    const row = h('div', { class: 'item add' }, icon('plus'), tx);
+    tx.addEventListener('input', () => {
+      const it = { id: rid(), text: tx.value, done: false };
+      cur.items.push(it);
+      touch('items');
+      row.classList.remove('add');
+      row.querySelector('.ic').remove();
+      tx.removeAttribute('placeholder');
+      fillRow(row, it, false);
+      row.after(addRow());
+    }, { once: true });
+    return row;
   }
 
   function itemKey(e, it, tx) {
@@ -860,7 +997,7 @@ export function createApp(options = {}) {
     try {
       await navigator.clipboard.writeText(text);
     } catch {
-      const ta = h('textarea', { style: 'position:fixed;top:0;left:0;opacity:0' });
+      const ta = h('textarea', { class: 'copy-helper' });
       ta.value = text;
       (els.dialog.open ? els.dialog : document.body).append(ta);
       ta.select();
@@ -926,6 +1063,8 @@ export function createApp(options = {}) {
     els.body.addEventListener('input', () => { cur.body = els.body.value; touch('body'); autoGrow(); });
     els.pin.addEventListener('click', togglePin);
     els.close.addEventListener('click', () => closeEditor());
+    let pressed = null;
+    els.dialog.addEventListener('mousedown', (e) => { pressed = e.target; });
     els.dialog.addEventListener('cancel', (e) => {
       // The file input is inside the dialog, and closing its picker without a
       // choice sends a cancel event too.
@@ -935,7 +1074,9 @@ export function createApp(options = {}) {
       else closeEditor();
     });
     els.dialog.addEventListener('click', (e) => {
-      if (e.target === els.dialog) closeEditor(); // backdrop click
+      // A click on the backdrop. Selecting text with the mouse and letting go
+      // outside the editor also sends a click here, but it starts inside.
+      if (e.target === els.dialog && pressed === els.dialog) closeEditor();
     });
     // In the capture phase, because a button in a popup may replace itself
     // when it is clicked, and then it is no longer inside the popup.
@@ -977,7 +1118,13 @@ export function createApp(options = {}) {
     });
 
     // Save before the tab goes away (e.g. a phone switching apps).
-    document.addEventListener('visibilitychange', () => { if (document.hidden && pending.size) flush(); });
+    // A hidden tab also gives up its event stream: browsers allow only about 6
+    // connections to one server, so many open tabs would block each other.
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) { connect(); return; }
+      if (pending.size) flush();
+      disconnect();
+    });
     window.addEventListener('beforeunload', (e) => {
       if (pending.size || saving || queued.size || uploads.size) { flush(); e.preventDefault(); }
     });
@@ -998,12 +1145,12 @@ export function createApp(options = {}) {
     route();
     render();
     load();
-    connect();
+    if (!document.hidden) connect();
   }
 
   // stop closes the event stream; the page itself stays as it is.
   function stop() {
-    events?.close();
+    disconnect();
     clearTimeout(saveTimer);
     clearTimeout(toastTimer);
   }

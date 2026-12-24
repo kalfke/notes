@@ -90,11 +90,11 @@ func TestSaveCreateError(t *testing.T) {
 func TestOpenAndExists(t *testing.T) {
 	s := newImageStore(t)
 	name := saveImage(t, s, pngData)
-	if !s.Exists(name) {
+	if ok, err := s.Exists(name); !ok || err != nil {
 		t.Error("saved image does not exist")
 	}
 	for _, bad := range []string{"0123456789abcdef.png", "../x", "x.png", ""} {
-		if s.Exists(bad) {
+		if ok, _ := s.Exists(bad); ok {
 			t.Errorf("Exists(%q)", bad)
 		}
 	}
@@ -153,7 +153,7 @@ func TestSweepErrors(t *testing.T) {
 func TestCleanImages(t *testing.T) {
 	a, b := "0123456789abcdef.png", "fedcba9876543210.jpg"
 	missing := "aaaaaaaaaaaaaaaa.gif"
-	exists := func(n string) bool { return n != missing }
+	exists := func(n string) (bool, error) { return n != missing, nil }
 	got, err := cleanImages([]Image{
 		{ID: a, Width: 10, Height: 20},
 		{ID: a, Width: 1, Height: 1}, // duplicate
@@ -178,5 +178,26 @@ func TestCleanImages(t *testing.T) {
 	}
 	if _, err := cleanImages([]Image{{ID: "../../etc/passwd"}}, exists); err == nil {
 		t.Error("no error for a path")
+	}
+}
+
+// A disk error must not look like a missing file, or the picture is removed
+// from the note and later deleted.
+func TestExistsDiskError(t *testing.T) {
+	s := newStore(t)
+	name := saveImage(t, s.images, pngData)
+	n, err := s.Create(NotePatch{Images: &[]Image{{ID: name}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.images.Close()
+	if _, err := s.images.Exists(name); err == nil {
+		t.Error("no error from Exists")
+	}
+	if _, err := s.Update(n.ID, NotePatch{Images: &[]Image{{ID: name}}}); err == nil {
+		t.Error("no error from Update")
+	}
+	if got := s.List()[0].Images; len(got) != 1 {
+		t.Errorf("images = %v", got)
 	}
 }

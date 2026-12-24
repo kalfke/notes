@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-func allExist(string) bool { return true }
+func allExist(string) (bool, error) { return true, nil }
 
 func TestApply(t *testing.T) {
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -220,6 +220,12 @@ func TestOpenStore(t *testing.T) {
 			t.Fatal("no error")
 		}
 	})
+	t.Run("null entries are skipped", func(t *testing.T) {
+		s, err := OpenStore(write("null.json", `[null, {"id":"a"}]`), images)
+		if err != nil || len(s.List()) != 1 {
+			t.Fatal(s, err)
+		}
+	})
 	t.Run("old data gets empty lists", func(t *testing.T) {
 		s, err := OpenStore(write("old.json", `[{"id":"a","title":"x"}]`), images)
 		if err != nil {
@@ -384,7 +390,7 @@ func TestSweepImages(t *testing.T) {
 	if n, err := s.SweepImages(cutoff); n != 1 || err != nil {
 		t.Fatalf("swept %d, %v", n, err)
 	}
-	if !s.images.Exists(used) || s.images.Exists(unused) {
+	if !fileExists(s.images, used) || fileExists(s.images, unused) {
 		t.Error("wrong file removed")
 	}
 }

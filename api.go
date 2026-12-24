@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +14,8 @@ import (
 )
 
 const (
-	maxRequestBytes = 4 << 20
+	// A note update can hold the old and the new text of a note.
+	maxRequestBytes = 8 << 20
 	maxClientIDLen  = 64
 )
 
@@ -24,6 +27,7 @@ type App struct {
 	images *ImageStore
 	hub    *Hub
 	log    *log.Logger
+	hosts  []string // extra host names to accept, see checkHost
 }
 
 func (a *App) routes(static fs.FS) http.Handler {
@@ -38,13 +42,38 @@ func (a *App) routes(static fs.FS) http.Handler {
 	mux.HandleFunc("GET /api/images/{name}", a.serveImage)
 
 	files := http.FileServerFS(static)
+	etag := treeETag(static)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("ETag", etag)
 		files.ServeHTTP(w, r)
 	})
 	// There is no login, so stop other web sites from changing notes through
 	// a visitor's browser (CSRF). Same-origin and non-browser requests pass.
-	return http.NewCrossOriginProtection().Handler(mux)
+	h := http.NewCrossOriginProtection().Handler(mux)
+	return securityHeaders(checkHost(a.hosts, h))
+}
+
+// treeETag is one tag for the whole web app. Embedded files have no
+// modification time, so without a tag browsers download them on every visit.
+func treeETag(files fs.FS) string {
+	sum := sha256.New()
+	err := fs.WalkDir(files, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := fs.ReadFile(files, path)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(sum, "%s %d\n", path, len(b))
+		sum.Write(b)
+		return nil
+	})
+	if err != nil {
+		panic(err) // the files are embedded at build time
+	}
+	return `"` + hex.EncodeToString(sum.Sum(nil)[:16]) + `"`
 }
 
 func (a *App) listNotes(w http.ResponseWriter, r *http.Request) {
@@ -132,7 +161,6 @@ func (a *App) serveImage(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	// A name is never reused for different content.
 	h.Set("Cache-Control", "public, max-age=31536000, immutable")
-	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'")
 	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
 }

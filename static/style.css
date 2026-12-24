@@ -616,6 +616,9 @@ dialog#editor::backdrop { background: rgba(32, 33, 36, 0.6); }
 .toast .text-btn { color: #fbbc04; padding: 8px 12px; }
 @media (prefers-color-scheme: dark) { .toast .text-btn { color: #b06000; } }
 
+/* The text to copy, when the clipboard API is not available. */
+.copy-helper { position: fixed; top: 0; left: 0; opacity: 0; }
+
 /* ---------- small screens ---------- */
 
 @media (max-width: 800px) {

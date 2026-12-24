@@ -64,6 +64,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 	addr := flags.String("addr", ":8080", "address to listen on")
 	dataPath := flags.String("data", "notes.json", "JSON file notes are stored in")
 	imageDir := flags.String("images", "", `directory images are stored in (default: "<data file name>-images" next to the data file)`)
+	hosts := flags.String("hosts", "", "comma-separated host names to accept besides IP addresses and local names, e.g. notes.example.com")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -83,7 +84,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	app := &App{store: store, images: images, hub: NewHub(), log: logger}
+	app := &App{store: store, images: images, hub: NewHub(), log: logger, hosts: parseHosts(*hosts)}
 
 	ln, err := net.Listen("tcp", *addr)
 	if err != nil {

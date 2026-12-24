@@ -8,6 +8,13 @@ shows up on the others right away.
 There is **no authentication**. Anyone who can reach the port can read and edit
 every note, so run it only on a network you trust.
 
+To stop other web sites from reaching the notes through your browser, the server
+accepts only IP addresses and local names: names without a dot, and names that
+end in `.local`, `.lan`, `.home`, `.home.arpa`, `.internal` or `.localhost`. If you use
+another name, for example behind a reverse proxy, allow it:
+`./notes -hosts notes.example.com`, `make deploy HOSTS=notes.example.com`, or
+`NOTES_HOSTS=notes.example.com docker compose up -d`.
+
 ## Run
 
 ```sh
@@ -58,10 +65,13 @@ Back up with `docker cp notes:/data .` (notes and images).
   the picker also offers the camera and the photo library. Photos larger than
   2560 px are scaled down in the browser before upload. GIFs and animated WebP
   files are not scaled, so they keep their animation.
-- Pin, archive, trash (emptied automatically after 7 days), with undo
+- Pin, archive, trash (emptied automatically after 7 days), with undo.
+  A note that you clear in the editor goes to the trash with its old text
 - Colors, labels (sidebar filter), and search
 - Live sync across devices over Server-Sent Events. Edits send only the changed
-  fields, so two devices changing different things don't clobber each other.
+  fields, so two devices changing different things don't clobber each other. Changes to
+  different checklist items or different parts of a text are merged. If two
+  devices change the same words at the same time, the last save wins.
 - Autosave while typing, URLs become clickable links, a copy button that works
   over plain HTTP, and dark mode
 - Keyboard shortcuts: `c` new note, `l` new list, `/` search, `Esc` close

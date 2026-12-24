@@ -83,13 +83,14 @@ test('switching between text and checkboxes', async () => {
   assert.equal(server.notes.get('a').body, '');
 
   tool('Show as text').click();
-  assert.equal($('ed-body').value, 'a\nb\nc');
+  assert.equal($('ed-body').value, 'a\n[x] b\nc', 'a checked item keeps its mark');
   same(document.activeElement, $('ed-body'));
   await settle();
   assert.equal(server.notes.get('a').checklist, false);
 
   // Enter in the title goes to the first item of a list.
   tool('Show checkboxes').click();
+  assert.equal($('ed-list').querySelector('.done .item-text').value, 'b');
   press($('ed-title'), 'Enter');
   same(document.activeElement, input(0));
 });
@@ -106,4 +107,37 @@ test('a list in the trash cannot be changed', async () => {
   press(input(1), 'Backspace');
   press(input(0), 'Enter');
   assert.deepEqual(texts(), ['one', 'two']);
+});
+
+test('typing in the empty row keeps the same input, so composed text works', async () => {
+  const { server } = await startApp({ notes: [{ id: 'a', title: 'x', checklist: true }] });
+  card('a').querySelector('.card-title').click();
+  const row = addRow();
+  row.focus();
+  type(row, 'に');
+  type(row, '日本');
+  same(input(0), row);
+  same(document.activeElement, row);
+  assert.ok(addRow(), 'a new empty row follows');
+  await settle();
+  assert.deepEqual(server.notes.get('a').items.map((i) => i.text), ['日本']);
+  $('ed-list').querySelector('button[title="Delete item"]').click();
+  assert.deepEqual(texts(), []);
+});
+
+test('changes to items carry the old items for the server to merge', async () => {
+  const items = [{ id: 'x', text: 'x', done: false }];
+  const { server } = await startApp({ notes: [{ id: 'a', checklist: true, items }] });
+  card('a').querySelector('.check').click();
+  await settle();
+  assert.deepEqual(server.requests.at(-1).body.base, { items });
+
+  card('a').querySelector('.card-list li').click();
+  type(input(0), 'x2');
+  await settle();
+  assert.deepEqual(server.requests.at(-1).body.base, { items: [{ ...items[0], done: true }] });
+  // Switching to text replaces everything.
+  tool('Show as text').click();
+  await settle();
+  assert.equal(server.requests.at(-1).body.base, undefined);
 });

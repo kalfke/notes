@@ -9,6 +9,8 @@ PLATFORM ?= linux/arm64
 PI ?= pi@raspberrypi.local
 # Host port on the Pi. 8080, 8083-8087, 2283, 5432, 8096 and 9925 are already taken there.
 PORT ?= 8088
+# Extra host names to accept, comma-separated, e.g. behind a reverse proxy.
+HOSTS ?=
 
 .PHONY: build run test cover lint image pi-image deploy check-port clean
 
@@ -50,7 +52,7 @@ pi-image:
 deploy: check-port pi-image
 	@# podman saves the image as localhost/notes, so retag whatever was loaded.
 	$(DOCKER) save $(IMAGE) | gzip | ssh $(PI) 'gunzip | docker load | sed -n "s/^Loaded image: //p" | xargs -I{} docker tag {} $(IMAGE):latest'
-	ssh $(PI) 'docker rm -f notes >/dev/null 2>&1; docker run -d --name notes --restart unless-stopped -p $(PORT):8080 -v notes-data:/data $(IMAGE)'
+	ssh $(PI) 'docker rm -f notes >/dev/null 2>&1; docker run -d --name notes --restart unless-stopped -p $(PORT):8080 -v notes-data:/data $(IMAGE) -hosts "$(HOSTS)"'
 	@echo "notes is running at http://$$(echo $(PI) | cut -d@ -f2):$(PORT)"
 
 # Fail early if something other than this app already holds the port on the Pi.

@@ -53,3 +53,13 @@ test('linkify', () => {
   assert.equal(div.textContent, 'see https://a.example/x?y=1, and http://b.example. done');
   assert.equal(h('div', null, linkify('javascript:alert(1)')).querySelector('a'), null);
 });
+
+test('linkify keeps brackets that belong to the address', () => {
+  const links = (t) => {
+    const frag = linkify(t);
+    assert.equal(frag.textContent, t, 'no text is lost');
+    return [...frag.querySelectorAll('a')].map((a) => a.getAttribute('href'));
+  };
+  assert.deepEqual(links('see https://en.wikipedia.org/wiki/Go_(game).'), ['https://en.wikipedia.org/wiki/Go_(game)']);
+  assert.deepEqual(links('(see https://a.b/c) [https://d.e/f], https:// http://...'), ['https://a.b/c', 'https://d.e/f']);
+});

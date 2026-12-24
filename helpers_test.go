@@ -100,3 +100,8 @@ func newLogger() (*log.Logger, *syncBuffer) {
 }
 
 var discardLogger = log.New(io.Discard, "", 0)
+
+func fileExists(s *ImageStore, name string) bool {
+	ok, _ := s.Exists(name)
+	return ok
+}

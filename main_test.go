@@ -153,7 +153,7 @@ func TestMaintainLoop(t *testing.T) {
 	if msg := <-events; !strings.Contains(string(msg), old.ID) {
 		t.Errorf("event %s", msg)
 	}
-	for deadline := time.Now().Add(5 * time.Second); a.images.Exists(unused); {
+	for deadline := time.Now().Add(5 * time.Second); fileExists(a.images, unused); {
 		if time.Now().After(deadline) {
 			t.Fatal("unused image not swept")
 		}

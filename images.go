@@ -95,6 +95,9 @@ func (s *ImageStore) Save(r io.Reader) (string, error) {
 		s.root.Remove(tmp)
 		return "", err
 	}
+	if dir, err := s.root.Open("."); err == nil {
+		syncDir(dir)
+	}
 	return name, nil
 }
 
@@ -107,13 +110,17 @@ func (s *ImageStore) Open(name string) (*os.File, error) {
 	return s.root.Open(name)
 }
 
-// Exists reports whether a stored image with this name is present.
-func (s *ImageStore) Exists(name string) bool {
+// Exists reports whether a stored image with this name is present. A disk
+// error is not the same as a missing file: the picture may still be there.
+func (s *ImageStore) Exists(name string) (bool, error) {
 	if !imageName.MatchString(name) {
-		return false
+		return false, nil
 	}
 	_, err := s.root.Stat(name)
-	return err == nil
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // Sweep deletes image files that are not in keep. Files changed after cutoff
@@ -162,7 +169,7 @@ func (s *ImageStore) Sweep(keep map[string]bool, cutoff time.Time) (int, error) 
 
 // cleanImages checks the image list a client sent. exists drops pictures
 // whose file is gone, e.g. one removed on another device and swept since.
-func cleanImages(in []Image, exists func(string) bool) ([]Image, error) {
+func cleanImages(in []Image, exists func(string) (bool, error)) ([]Image, error) {
 	if len(in) > maxImages {
 		return nil, ValidationError("too many images")
 	}
@@ -172,7 +179,14 @@ func cleanImages(in []Image, exists func(string) bool) ([]Image, error) {
 		if !imageName.MatchString(img.ID) {
 			return nil, ValidationError("invalid image id")
 		}
-		if seen[img.ID] || !exists(img.ID) {
+		if seen[img.ID] {
+			continue
+		}
+		ok, err := exists(img.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
 			continue
 		}
 		seen[img.ID] = true

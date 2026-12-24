@@ -48,10 +48,11 @@ export class FakeEventSource {
   constructor(url) {
     this.url = url;
     this.closed = false;
+    this.readyState = 1;
     FakeEventSource.last = this;
   }
   open() { this.onopen?.(); }
-  fail() { this.onerror?.(); }
+  fail(readyState = 0) { this.readyState = readyState; this.onerror?.(); }
   emit(ev) { this.onmessage?.({ data: JSON.stringify(ev) }); }
   close() { this.closed = true; }
 }
@@ -137,7 +138,7 @@ export function fullNote(n) {
 }
 
 function patch(n, p, images) {
-  Object.assign(n, p, { updated: now(), rev: (n.rev ?? 0) + 1 });
+  Object.assign(n, p, { base: undefined, updated: now(), rev: (n.rev ?? 0) + 1 });
   if (p.images) n.images = p.images.filter((img) => images.has(img.id) || img.keep);
   if (p.archived) n.pinned = false;
   if (p.pinned) n.archived = false;

@@ -1,6 +1,6 @@
 import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { settle, sleep, waitFor } from './setup.js';
+import { FakeEventSource, settle, sleep, waitFor } from './setup.js';
 import { $, card, clickToast, editorOpen, meta, navigate, press, same, startApp, stopApp, toastText, tool, type } from './app-helpers.js';
 
 afterEach(stopApp);
@@ -23,7 +23,7 @@ test('a new note is created once with every field, then patched field by field',
 
   type($('ed-body'), 'World!');
   await settle();
-  assert.deepEqual(patches(server).at(-1).body, { body: 'World!' });
+  assert.deepEqual(patches(server).at(-1).body, { body: 'World!', base: { body: 'World' } });
   assert.match(meta(), /^Edited /);
 
   $('ed-close').click();
@@ -53,14 +53,72 @@ test('a blank draft is never saved', async () => {
   assert.equal(editorOpen(), false);
 });
 
-test('a note emptied in the editor is deleted on close', async () => {
-  const { server } = await startApp({ notes: [{ id: 'a', title: 'x' }] });
+test('a note emptied in the editor goes to the trash with its old text', async () => {
+  const { server } = await startApp({ notes: [{ id: 'a', title: 'x', body: 'y', pinned: true }] });
   card('a').querySelector('.card-title').click();
   type($('ed-title'), '');
+  type($('ed-body'), '');
   await settle();
   $('ed-close').click();
   await settle();
-  assert.ok(!server.notes.has('a'));
+  const a = () => server.notes.get('a');
+  assert.deepEqual([a().trashed, a().title, a().body], [true, 'x', 'y']);
+  assert.equal(toastText(), 'Empty note moved to TrashUndo');
+  clickToast();
+  await settle();
+  assert.deepEqual([a().trashed, a().pinned], [false, true]);
+});
+
+test('a new note that is emptied again is deleted on close', async () => {
+  const { server } = await startApp();
+  $('new-note').click();
+  type($('ed-body'), 'x');
+  await settle();
+  assert.equal(server.notes.size, 1);
+  type($('ed-body'), '');
+  $('ed-close').click();
+  await settle();
+  assert.equal(server.notes.size, 0);
+});
+
+test('typing while the editor closes is saved too', async () => {
+  const { server, stubs } = await startApp({ notes: [{ id: 'a', title: 'x' }], options: { saveDelay: 10_000 } });
+  let asked = 0;
+  globalThis.confirm = () => { asked++; return stubs.confirm; };
+  card('a').querySelector('.card-title').click();
+  type($('ed-body'), 'one');
+  const release = server.hold();
+  $('ed-close').click();
+  await settle();
+  type($('ed-body'), 'one two');
+  release();
+  await settle();
+  assert.equal(asked, 0);
+  assert.equal(editorOpen(), false);
+  assert.equal(server.notes.get('a').body, 'one two');
+  assert.deepEqual(patches(server).at(-1).body.base, { body: 'one' });
+});
+
+test('a change that the server refuses is not sent again until the next edit', async () => {
+  const { server } = await startApp({ notes: [{ id: 'a', title: 'x' }] });
+  card('a').querySelector('.card-title').click();
+  server.failNext('PATCH', '/api/notes/a', 400, 'note is too long');
+  type($('ed-body'), 'long');
+  await sleep(40);
+  assert.equal(patches(server).length, 1);
+  assert.equal(meta(), 'Not saved: note is too long');
+  type($('ed-body'), 'short');
+  await settle();
+  assert.equal(server.notes.get('a').body, 'short');
+});
+
+test('the focus returns to the card when the editor closes', async () => {
+  const { app } = await startApp({ notes: [{ id: 'a', title: 'x' }] });
+  card('a').focus();
+  press(card('a'), 'Enter');
+  $('ed-title').focus();
+  await app.closeEditor();
+  same(document.activeElement, card('a'));
 });
 
 test('ways to close: backdrop, Escape, and closing twice', async () => {
@@ -68,7 +126,13 @@ test('ways to close: backdrop, Escape, and closing twice', async () => {
   const open = () => card('a').querySelector('.card-title').click();
 
   open();
-  $('editor').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  const mouse = (el, name) => el.dispatchEvent(new MouseEvent(name, { bubbles: true }));
+  mouse($('ed-body'), 'mousedown');
+  mouse($('editor'), 'click');
+  await settle();
+  assert.ok(editorOpen(), 'a text selection that ends on the backdrop');
+  mouse($('editor'), 'mousedown');
+  mouse($('editor'), 'click');
   await settle();
   assert.equal(editorOpen(), false, 'backdrop click');
 
@@ -350,7 +414,7 @@ test('copy from the editor falls back to execCommand', async () => {
 });
 
 test('unsaved changes are flushed when the page is hidden or closed', async () => {
-  const { server } = await startApp({ notes: [{ id: 'a', title: 'x' }], options: { saveDelay: 10_000 } });
+  const { server, es } = await startApp({ notes: [{ id: 'a', title: 'x' }], options: { saveDelay: 10_000 } });
   card('a').querySelector('.card-title').click();
   type($('ed-title'), 'y');
   Object.defineProperty(document, 'hidden', { configurable: true, value: true });
@@ -358,6 +422,11 @@ test('unsaved changes are flushed when the page is hidden or closed', async () =
   await settle();
   assert.equal(server.notes.get('a').title, 'y');
   document.dispatchEvent(new Event('visibilitychange')); // nothing pending
+  assert.ok(es.closed, 'a hidden tab gives up its connection');
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+  document.dispatchEvent(new Event('visibilitychange'));
+  assert.notEqual(FakeEventSource.last.url, undefined);
+  assert.ok(FakeEventSource.last !== es, 'connected again');
 
   type($('ed-title'), 'z');
   const ev = new Event('beforeunload', { cancelable: true });

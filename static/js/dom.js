@@ -63,15 +63,32 @@ export function iconBtn(name, title, onclick, cls = '') {
   return h('button', { type: 'button', class: `icon-btn ${cls}`.trim(), title, 'aria-label': title, onclick }, icon(name));
 }
 
-const URL_RE = /\bhttps?:\/\/[^\s<>"']*[^\s<>"'.,;:!?)\]]/g;
+const URL_RE = /\bhttps?:\/\/[^\s<>"']+/g;
+const OPENING = { ')': '(', ']': '[' };
+
+// trimURL drops punctuation that belongs to the sentence around a link. A
+// closing bracket stays if it has a partner in the link: ".../Go_(game)".
+function trimURL(url) {
+  let end = url.length;
+  const count = (c) => url.slice(0, end).split(c).length - 1;
+  for (; end > 0; end--) {
+    const c = url[end - 1];
+    if ('.,;:!?'.includes(c)) continue;
+    if (OPENING[c] && count(c) > count(OPENING[c])) continue;
+    break;
+  }
+  return url.slice(0, end);
+}
 
 // linkify turns web addresses in text into links that open in a new tab.
 export function linkify(text) {
   const frag = document.createDocumentFragment();
   let last = 0;
   for (const m of text.matchAll(URL_RE)) {
-    frag.append(text.slice(last, m.index), h('a', { href: m[0], target: '_blank', rel: 'noopener noreferrer' }, m[0]));
-    last = m.index + m[0].length;
+    const url = trimURL(m[0]);
+    if (/^https?:\/*$/.test(url)) continue; // nothing after the "//"
+    frag.append(text.slice(last, m.index), h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, url));
+    last = m.index + url.length;
   }
   frag.append(text.slice(last));
   return frag;

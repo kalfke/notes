@@ -91,6 +91,7 @@ export function filterNotes(notes, { view, label, query = '' }) {
 // change before the server confirms it.
 export function applyPatch(n, patch) {
   Object.assign(n, patch);
+  delete n.base; // only the server uses it
   if (patch.archived || patch.trashed) n.pinned = false;
   if (patch.pinned) n.archived = false;
   return n;
@@ -107,6 +108,14 @@ export function textToItems(body, makeId = rid) {
 }
 
 export const itemsToText = (items) => items.map((i) => i.text).join('\n');
+
+// itemsToBody is the text of a checklist that becomes a text note. Checked
+// items get a mark that textToItems reads, so switching back keeps them.
+export const itemsToBody = (items) => items.map((i) => (i.done ? '[x] ' : '') + i.text).join('\n');
+
+// contentOf copies the fields that isBlank looks at.
+export const contentOf = ({ title, body, checklist, items, images }) =>
+  clone({ title, body, checklist, items, images });
 
 // routeFromHash reads the view from the address, e.g. "#label/Work".
 export function routeFromHash(hash) {
