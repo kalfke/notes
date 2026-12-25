@@ -95,8 +95,12 @@ frontend tests and the linter need Node.js 22 or newer.
 ```sh
 make test       # Go tests with the race detector, and the frontend tests
 make cover      # the same, with coverage
+make e2e        # tests in real Chromium and Firefox
 make lint       # gofmt, go vet and ESLint
 ```
+
+`make e2e` needs the test browsers. Get them once with
+`npx playwright install chromium firefox`.
 
 ## Running as a service (systemd)
 

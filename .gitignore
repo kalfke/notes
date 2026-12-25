@@ -12,3 +12,5 @@ notes.json
 
 # JavaScript tooling
 node_modules/
+test-results/
+test-results-bin/

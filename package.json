@@ -9,11 +9,13 @@
   "scripts": {
     "test": "node --test 'test/**/*.test.js'",
     "coverage": "node --test --experimental-test-coverage --test-coverage-include=static/** --test-coverage-lines=95 --test-coverage-branches=90 --test-coverage-functions=95 'test/**/*.test.js'",
+    "e2e": "playwright test",
     "lint": "eslint ."
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@happy-dom/global-registrator": "^21.0.4",
+    "@playwright/test": "^1.66.1",
     "eslint": "^10.17.0",
     "globals": "^17.15.1",
     "happy-dom": "^21.0.4"

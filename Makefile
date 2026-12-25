@@ -12,7 +12,7 @@ PORT ?= 8088
 # Extra host names to accept, comma-separated, e.g. behind a reverse proxy.
 HOSTS ?=
 
-.PHONY: build run test cover lint image pi-image deploy check-port clean
+.PHONY: build run test cover e2e lint image pi-image deploy check-port clean
 
 # Local binary for development.
 build:
@@ -28,6 +28,10 @@ test: node_modules
 cover: node_modules
 	go test -race -cover ./...
 	npm run coverage
+
+# The app in real browsers. "npx playwright install chromium firefox" gets them.
+e2e: node_modules
+	npm run e2e
 
 lint: node_modules
 	@test -z "$$(gofmt -l *.go)" || { gofmt -l *.go; exit 1; }
