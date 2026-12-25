@@ -97,6 +97,9 @@ export function applyPatch(n, patch) {
   return n;
 }
 
+// undoPatch reverses archiving or trashing, which also unpinned the note.
+export const undoPatch = (patch, wasPinned) => (wasPinned ? { ...patch, pinned: true } : patch);
+
 // textToItems turns lines of text into checklist items. Lines like "[x] a"
 // or "- [ ] b" keep their state. A "-" or "*" is a list marker only before a
 // space or a checkbox, so "-5" and "*bold*" stay as they are.
